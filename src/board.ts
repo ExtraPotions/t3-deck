@@ -46,19 +46,22 @@ export class Board {
 
 	current(): ProjectInfo | undefined {
 		const list = this.projects();
-		let cur = list.find((p) => p.project.id === this.currentProjectId);
-		if (!cur) {
-			if (this.currentProjectId) this.debug?.(`current project fell back: lost ${this.currentProjectId} among ${list.map((p) => p.project.id.slice(0, 10)).join(",")} (threads ${this.client.threads.size})`);
-			cur = list.find((p) => p.needsYou) ?? [...list].sort((a, b) => b.lastActive - a.lastActive)[0];
-			this.currentProjectId = cur?.project.id;
-		}
-		return cur;
+		const cur = list.find((p) => p.project.id === this.currentProjectId);
+		if (cur) return cur;
+		// The chosen project can drop out for a moment (a re-snapshot clears threads page by page) or stay hidden.
+		// Show a fallback, but keep the chosen id so the project comes back when its threads do.
+		const fallback = list.find((p) => p.needsYou) ?? [...list].sort((a, b) => b.lastActive - a.lastActive)[0];
+		if (!this.currentProjectId) this.currentProjectId = fallback?.project.id;
+		else this.debug?.(`current project not listed: ${this.currentProjectId.slice(0, 10)} among ${list.map((p) => p.project.id.slice(0, 10)).join(",")} (threads ${this.client.threads.size})`);
+		return fallback;
 	}
 
 	cycleProject(): void {
 		const list = this.projects();
 		if (list.length === 0) return;
-		const i = list.findIndex((p) => p.project.id === this.currentProjectId);
+		// Step from the project on screen, not the stored id, which may be missing from the list.
+		const shown = this.current()?.project.id;
+		const i = list.findIndex((p) => p.project.id === shown);
 		this.currentProjectId = list[(i + 1) % list.length].project.id;
 	}
 
