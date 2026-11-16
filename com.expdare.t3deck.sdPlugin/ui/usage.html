@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8" />
+	<title>Usage</title>
+	<style>
+		:root {
+			color-scheme: dark;
+		}
+		body {
+			margin: 0;
+			padding: 12px 10px;
+			background: #2d2d2d;
+			color: #d8d8d8;
+			font: 9pt "Segoe UI", Arial, sans-serif;
+		}
+		.row {
+			display: flex;
+			align-items: center;
+			gap: 10px;
+		}
+		label {
+			flex: 0 0 90px;
+			color: #969696;
+			text-align: right;
+		}
+		select {
+			flex: 1;
+			min-width: 0;
+			height: 26px;
+			padding: 0 6px;
+			border: 1px solid #4a4a4a;
+			border-radius: 4px;
+			background: #3d3d3d;
+			color: #d8d8d8;
+			font: inherit;
+		}
+		select:focus {
+			outline: none;
+			border-color: #6a6a6a;
+		}
+	</style>
+</head>
+<body>
+	<div class="row">
+		<label for="provider">Provider</label>
+		<select id="provider">
+			<option value="">By position</option>
+		</select>
+	</div>
+
+	<script>
+		// Stream Deck property inspector protocol: the app calls connectElgatoStreamDeckSocket once the page loads.
+		let socket;
+		let uuid;
+		let actionUUID;
+		let settings = {};
+		const select = document.getElementById("provider");
+
+		function send(message) {
+			if (socket && socket.readyState === 1) socket.send(JSON.stringify(message));
+		}
+
+		/** Fills the dropdown and selects the saved provider. A saved driver name (e.g. "cursor") selects that driver's provider. */
+		function fill(providers) {
+			const saved = typeof settings.provider === "string" ? settings.provider : "";
+			const options = [{ value: "", label: "By position" }, ...providers];
+			let selected = "";
+			if (saved) {
+				const match = providers.find((p) => p.value === saved) || providers.find((p) => p.driver === saved);
+				// Keep an unknown saved value (provider signed out or T3 offline) so opening the panel never clears it.
+				if (match) selected = match.value;
+				else {
+					options.push({ value: saved, label: saved });
+					selected = saved;
+				}
+			}
+			select.replaceChildren(
+				...options.map((o) => {
+					const el = document.createElement("option");
+					el.value = o.value;
+					el.textContent = o.label;
+					return el;
+				}),
+			);
+			select.value = selected;
+		}
+
+		select.addEventListener("change", () => {
+			settings = select.value ? { ...settings, provider: select.value } : Object.fromEntries(Object.entries(settings).filter(([k]) => k !== "provider"));
+			send({ event: "setSettings", context: uuid, payload: settings });
+		});
+
+		window.connectElgatoStreamDeckSocket = function (port, propertyInspectorUUID, registerEvent, info, actionInfo) {
+			uuid = propertyInspectorUUID;
+			try {
+				const action = JSON.parse(actionInfo);
+				actionUUID = action.action;
+				settings = (action.payload && action.payload.settings) || {};
+			} catch {
+				settings = {};
+			}
+			fill([]);
+			socket = new WebSocket("ws://127.0.0.1:" + port);
+			socket.onopen = () => {
+				send({ event: registerEvent, uuid });
+				send({ event: "sendToPlugin", action: actionUUID, context: uuid, payload: { event: "getProviders" } });
+			};
+			socket.onmessage = (e) => {
+				const msg = JSON.parse(e.data);
+				if (msg.event === "sendToPropertyInspector" && msg.payload && msg.payload.event === "providers") fill(msg.payload.providers || []);
+				else if (msg.event === "didReceiveSettings" && msg.payload) settings = msg.payload.settings || {};
+			};
+		};
+	</script>
+</body>
+</html>

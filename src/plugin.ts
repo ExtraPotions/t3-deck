@@ -1,6 +1,6 @@
 import streamDeck from "@elgato/streamdeck";
 
-import { ApproveAction, AskAction, DenyAction, InfobarAction, PlanAction, ProgressAction, ProjectAction, UpdateAction, UsageAction } from "./actions";
+import { ApproveAction, AskAction, CurrentProjectAction, DenyAction, FocusAction, InfobarAction, PlanAction, PreviousProjectAction, ProgressAction, ProjectAction, StopAction, UpdateAction, UsageAction } from "./actions";
 import { Board } from "./board";
 import { T3Client } from "./t3client";
 import { UpdateWatcher } from "./update";
@@ -33,7 +33,7 @@ const refresh = (): void => {
 const board = new Board(client, refresh);
 board.debug = (m) => streamDeck.logger.info(m);
 const ctx = { client, board, updates, refresh };
-const actions = [new ProjectAction(ctx), new ProgressAction(ctx), new ApproveAction(ctx), new DenyAction(ctx), new UsageAction(ctx), new AskAction(ctx), new UpdateAction(ctx), new PlanAction(ctx), new InfobarAction(ctx)];
+const actions = [new ProjectAction(ctx), new CurrentProjectAction(ctx), new ProgressAction(ctx), new ApproveAction(ctx), new DenyAction(ctx), new UsageAction(ctx), new AskAction(ctx), new UpdateAction(ctx), new PlanAction(ctx), new InfobarAction(ctx), new FocusAction(ctx), new StopAction(ctx), new PreviousProjectAction(ctx)];
 for (const a of actions) streamDeck.actions.registerAction(a);
 
 client.on("change", refresh);

@@ -15,6 +15,8 @@ export type ThreadShell = {
 	title: string;
 	status: string;
 	activityRunStatus: string | null;
+	/** The run currently executing on this thread, if any. The Stop key interrupts it. */
+	activeRunId?: string | null;
 	pendingRuntimeRequest: PendingRequest | null;
 	lineage: { relationshipToParent: string | null; parentThreadId?: string | null; rootThreadId?: string | null; sideChat?: boolean };
 	archivedAt: string | null;
@@ -24,7 +26,7 @@ export type ThreadShell = {
 	updatedAt: string;
 };
 
-export type ProjectShell = { id: string; title: string; archivedAt?: string | null };
+export type ProjectShell = { id: string; title: string; workspaceRoot: string; archivedAt?: string | null };
 
 export type UsageWindow = { id: string; kind: string; label: string; usedPercent: number; resetsAt?: string };
 
@@ -78,6 +80,7 @@ export class T3Client extends EventEmitter {
 	private retryDelay = 2000;
 	private changeTimer: NodeJS.Timeout | undefined;
 	private reissued = false;
+	private projectNavigation: Promise<void> = Promise.resolve();
 
 	constructor(
 		private readonly baseUrl: string,
@@ -94,6 +97,26 @@ export class T3Client extends EventEmitter {
 	/** Sends one orchestration command and resolves when the server accepts it. */
 	dispatch(command: Record<string, unknown>): Promise<unknown> {
 		return this.call("orchestration.dispatchCommand", { commandId: randomUUID(), ...command });
+	}
+
+	/** Uses the installed CLI's desktop activation channel, in key-press order. */
+	openProject(projectId: string): Promise<void> {
+		const workspaceRoot = this.projects.get(projectId)?.workspaceRoot;
+		if (!workspaceRoot || !/^(?:[a-z]:[\\/]|\\\\[^\\]+\\[^\\]+)/i.test(workspaceRoot)) return Promise.reject(new Error("Project has no local Windows workspace"));
+		const install = path.join(process.env.LOCALAPPDATA ?? path.join(os.homedir(), "AppData", "Local"), "Programs", "t3code");
+		// Run the packaged CLI directly so cmd.exe cannot interpret characters in workspace paths.
+		const open = () => new Promise<void>((resolve, reject) => {
+			execFile(path.join(install, "T3 Code (Nightly).exe"), [path.join(install, "resources", "server.asar", "apps", "server", "dist", "bin.mjs"), "app", workspaceRoot], {
+				windowsHide: true,
+				timeout: 20_000,
+				env: { ...process.env, ELECTRON_RUN_AS_NODE: "1", T3CODE_DESKTOP_CLI_LAUNCHER: "1" },
+			}, (err) => {
+				if (err) reject(new Error("T3 Code could not open the selected project"));
+				else resolve();
+			});
+		});
+		this.projectNavigation = this.projectNavigation.then(open, open);
+		return this.projectNavigation;
 	}
 
 	/** Reads a question card's questions and options. */

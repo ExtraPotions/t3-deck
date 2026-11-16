@@ -3,3 +3,4 @@ node_modules/
 *.sdPlugin/logs/
 *.sdPlugin/.testhook
 HANDOFF.md
+assets/screensaver/receipt.md

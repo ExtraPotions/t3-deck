@@ -56,13 +56,41 @@ export class Board {
 		return fallback;
 	}
 
-	cycleProject(): void {
+	/** The project one step back in the cycle, i.e. where cyclePrevious() would go. */
+	previousProject(): ProjectInfo | undefined {
 		const list = this.projects();
-		if (list.length === 0) return;
+		if (list.length === 0) return undefined;
+		const shown = this.current()?.project.id;
+		const i = list.findIndex((p) => p.project.id === shown);
+		return list[(i - 1 + list.length) % list.length];
+	}
+
+	cyclePrevious(): void {
+		const prev = this.previousProject();
+		if (prev) this.currentProjectId = prev.project.id;
+	}
+
+	cycleProject(): void {
+		const next = this.nextProject();
+		if (next) this.currentProjectId = next.project.id;
+	}
+
+	nextProject(): ProjectInfo | undefined {
+		const list = this.projects();
+		if (list.length === 0) return undefined;
 		// Step from the project on screen, not the stored id, which may be missing from the list.
 		const shown = this.current()?.project.id;
 		const i = list.findIndex((p) => p.project.id === shown);
-		this.currentProjectId = list[(i + 1) % list.length].project.id;
+		return list[(i + 1) % list.length];
+	}
+
+	/** True while any open thread is working or waiting on you. Restarting T3 would interrupt it. */
+	busy(): boolean {
+		return [...this.client.threads.values()].some((t) => {
+			if (t.archivedAt || t.deletedAt) return false;
+			const p = this.phaseOf(t);
+			return p === "working" || p === "approval" || p === "input";
+		});
 	}
 
 	/** How many other projects have something waiting on you. */

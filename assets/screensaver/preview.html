@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T3 Deck screensaver</title>
+<style>
+body{margin:0;font-family:var(--font-sans,system-ui);color:var(--foreground)}
+main{max-width:640px;margin:auto}img{display:block;width:100%;height:auto;aspect-ratio:3/2;border-radius:16px}
+[hidden]{display:none}
+button{margin-top:12px;padding:9px 16px;border:1px solid var(--border,#454b54);border-radius:7px;background:var(--secondary,#252a32);color:var(--foreground,#fff);font:inherit;cursor:pointer}
+button:hover{border-color:var(--foreground,#fff)}button:focus-visible{outline:2px solid var(--ring,#c8102e);outline-offset:3px}
+</style></head><body><main>
+<img id="art" src="t3-deck-neo.png" width="480" height="320" alt="White T3 letterforms on dark slate with a crimson highlight along a lower line">
+<img id="animated" hidden src="t3-deck-neo.gif" width="480" height="320" alt="T3 screensaver with a slowly moving crimson underline">
+<button id="motion" type="button" aria-pressed="false">Play animation</button>
+</main><script>
+const art=document.getElementById('art'),animation=document.getElementById('animated'),button=document.getElementById('motion');
+let playing=false;
+button.addEventListener('click',()=>{playing=!playing;art.hidden=playing;animation.hidden=!playing;button.textContent=playing?'Pause animation':'Play animation';button.setAttribute('aria-pressed',String(playing));});
+</script></body></html>

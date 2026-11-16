@@ -24,7 +24,7 @@
 	},
 	"Actions": [
 		{
-			"Name": "Project",
+			"Name": "Next Project",
 			"UUID": "com.expdare.t3deck.project",
 			"Icon": "imgs/project",
 			"Controllers": [
@@ -37,6 +37,14 @@
 					"ShowTitle": false
 				}
 			]
+		},
+		{
+			"Name": "Current Project",
+			"UUID": "com.expdare.t3deck.projectcurrent",
+			"Icon": "imgs/project",
+			"Controllers": ["Keypad"],
+			"SupportedInMultiActions": false,
+			"States": [{ "Image": "imgs/project-key", "ShowTitle": false }]
 		},
 		{
 			"Name": "Progress",
@@ -96,7 +104,8 @@
 					"Image": "imgs/usage-key",
 					"ShowTitle": false
 				}
-			]
+			],
+			"PropertyInspectorPath": "ui/usage.html"
 		},
 		{
 			"Name": "Question Option",
@@ -154,6 +163,51 @@
 			"States": [
 				{
 					"Image": "imgs/progress-key"
+				}
+			]
+		},
+		{
+			"Name": "Focus T3",
+			"UUID": "com.expdare.t3deck.focus",
+			"Icon": "imgs/focus",
+			"Controllers": [
+				"Keypad"
+			],
+			"SupportedInMultiActions": false,
+			"States": [
+				{
+					"Image": "imgs/focus-key",
+					"ShowTitle": false
+				}
+			]
+		},
+		{
+			"Name": "Stop Turn",
+			"UUID": "com.expdare.t3deck.stop",
+			"Icon": "imgs/deny",
+			"Controllers": [
+				"Keypad"
+			],
+			"SupportedInMultiActions": false,
+			"States": [
+				{
+					"Image": "imgs/deny-key",
+					"ShowTitle": false
+				}
+			]
+		},
+		{
+			"Name": "Previous Project",
+			"UUID": "com.expdare.t3deck.projectprev",
+			"Icon": "imgs/project",
+			"Controllers": [
+				"Keypad"
+			],
+			"SupportedInMultiActions": false,
+			"States": [
+				{
+					"Image": "imgs/project-key",
+					"ShowTitle": false
 				}
 			]
 		}
