@@ -1,0 +1,5 @@
+{
+	"id": "t3deck-infobar",
+	"controller": "Neo",
+	"items": [{ "key": "canvas", "type": "pixmap", "rect": [0, 0, 232, 50] }]
+}

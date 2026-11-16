@@ -1,0 +1,161 @@
+{
+	"Name": "T3 Deck",
+	"Version": "0.3.0.0",
+	"Author": "expDARE",
+	"Description": "T3 Code projects, approvals, questions and provider usage.",
+	"Category": "T3 Deck",
+	"CategoryIcon": "imgs/category",
+	"Icon": "imgs/plugin",
+	"CodePath": "bin/plugin.js",
+	"SDKVersion": 3,
+	"UUID": "com.expdare.t3deck",
+	"Software": {
+		"MinimumVersion": "7.1"
+	},
+	"OS": [
+		{
+			"Platform": "windows",
+			"MinimumVersion": "10"
+		}
+	],
+	"Nodejs": {
+		"Version": "24",
+		"Debug": "disabled"
+	},
+	"Actions": [
+		{
+			"Name": "Project",
+			"UUID": "com.expdare.t3deck.project",
+			"Icon": "imgs/project",
+			"Controllers": [
+				"Keypad"
+			],
+			"SupportedInMultiActions": false,
+			"States": [
+				{
+					"Image": "imgs/project-key",
+					"ShowTitle": false
+				}
+			]
+		},
+		{
+			"Name": "Progress",
+			"UUID": "com.expdare.t3deck.progress",
+			"Icon": "imgs/progress",
+			"Controllers": [
+				"Keypad"
+			],
+			"SupportedInMultiActions": false,
+			"States": [
+				{
+					"Image": "imgs/progress-key",
+					"ShowTitle": false
+				}
+			]
+		},
+		{
+			"Name": "Approve",
+			"UUID": "com.expdare.t3deck.approve",
+			"Icon": "imgs/approve",
+			"Controllers": [
+				"Keypad"
+			],
+			"SupportedInMultiActions": false,
+			"States": [
+				{
+					"Image": "imgs/approve-key",
+					"ShowTitle": false
+				}
+			]
+		},
+		{
+			"Name": "Deny",
+			"UUID": "com.expdare.t3deck.deny",
+			"Icon": "imgs/deny",
+			"Controllers": [
+				"Keypad"
+			],
+			"SupportedInMultiActions": false,
+			"States": [
+				{
+					"Image": "imgs/deny-key",
+					"ShowTitle": false
+				}
+			]
+		},
+		{
+			"Name": "Usage",
+			"UUID": "com.expdare.t3deck.usage",
+			"Icon": "imgs/usage",
+			"Controllers": [
+				"Keypad"
+			],
+			"SupportedInMultiActions": false,
+			"States": [
+				{
+					"Image": "imgs/usage-key",
+					"ShowTitle": false
+				}
+			]
+		},
+		{
+			"Name": "Question Option",
+			"UUID": "com.expdare.t3deck.ask",
+			"Icon": "imgs/ask",
+			"Controllers": [
+				"Keypad"
+			],
+			"SupportedInMultiActions": false,
+			"States": [
+				{
+					"Image": "imgs/ask-key",
+					"ShowTitle": false
+				}
+			]
+		},
+		{
+			"Name": "T3 Update",
+			"UUID": "com.expdare.t3deck.update",
+			"Icon": "imgs/update",
+			"Controllers": [
+				"Keypad"
+			],
+			"SupportedInMultiActions": false,
+			"States": [
+				{
+					"Image": "imgs/update-key",
+					"ShowTitle": false
+				}
+			]
+		},
+		{
+			"Name": "Subscription",
+			"UUID": "com.expdare.t3deck.plan",
+			"Icon": "imgs/plan",
+			"Controllers": [
+				"Keypad"
+			],
+			"SupportedInMultiActions": false,
+			"States": [
+				{
+					"Image": "imgs/plan-key",
+					"ShowTitle": false
+				}
+			]
+		},
+		{
+			"Name": "Info Bar",
+			"UUID": "com.expdare.t3deck.infobar",
+			"Icon": "imgs/progress",
+			"Controllers": [
+				"Neo"
+			],
+			"SupportedInMultiActions": false,
+			"States": [
+				{
+					"Image": "imgs/progress-key"
+				}
+			]
+		}
+	]
+}
