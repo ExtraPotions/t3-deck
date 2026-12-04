@@ -1,30 +1,69 @@
 import type { PendingRequest, Plan, PlanStep, ProjectShell, Provider, Question, T3Client, ThreadShell } from "./t3client";
+import type { Preferences } from "./preferences";
 
 export type Phase = "approval" | "input" | "working" | "done" | "error" | "stopped" | "idle";
 
 /** Request kinds the Approve and Deny keys may answer. Questions and sign-ins stay elsewhere. */
 const APPROVAL_KINDS = new Set(["command", "file-read", "file-change", "permission"]);
+const INPUT_KINDS = new Set(["user_input", "mcp-elicitation"]);
+const QUESTION_RETRY_MS = 5_000;
 
 export type ProjectInfo = { project: ProjectShell; threads: ThreadShell[]; needsYou: boolean; lastActive: number };
 export type Waiting = { thread: ThreadShell; request: PendingRequest };
 export type Todo = { done: number; total: number; current?: string } | undefined;
 
+type QuestionEntry = { state: "loading" } | { state: "ready"; list: Question[] } | { state: "error"; failedAt: number };
+type FrameCache = {
+	projects?: ProjectInfo[];
+	current?: ProjectInfo;
+	hasCurrent?: boolean;
+	othersNeedingYou?: number;
+	childWaiting?: Map<string, Phase>;
+};
+
 export class Board {
 	private currentProjectId: string | undefined;
 	debug?: (m: string) => void;
-	private questions = new Map<string, Question[] | "loading" | "error">();
+	private questions = new Map<string, QuestionEntry>();
+	private frame: FrameCache | undefined;
 
 	constructor(
 		private readonly client: T3Client,
 		private readonly changed: () => void,
-	) {}
+		private readonly preferences?: Preferences,
+	) {
+		this.currentProjectId = preferences?.currentProjectId;
+	}
 
 	get online(): boolean {
 		return this.client.state === "online";
 	}
 
+	/** Caches repeated reads within a single render pass so every key sees one snapshot. */
+	beginFrame(): void {
+		this.pruneQuestions();
+		this.frame = {};
+	}
+
+	endFrame(): void {
+		this.frame = undefined;
+	}
+
+	/** Drops cached questions whose requests are no longer pending on any thread. */
+	pruneQuestions(): void {
+		if (this.questions.size === 0) return;
+		const live = new Set<string>();
+		for (const t of this.client.threads.values()) {
+			if (t.pendingRuntimeRequest?.id) live.add(t.pendingRuntimeRequest.id);
+		}
+		for (const id of this.questions.keys()) {
+			if (!live.has(id)) this.questions.delete(id);
+		}
+	}
+
 	/** Projects with at least one open top-level thread, in a stable (alphabetical) order. */
 	projects(): ProjectInfo[] {
+		if (this.frame?.projects) return this.frame.projects;
 		const now = Date.now();
 		const all = [...this.client.threads.values()].filter((t) => !t.archivedAt && !t.deletedAt);
 		const byProject = new Map<string, ProjectInfo>();
@@ -41,18 +80,35 @@ export class Board {
 			const info = byProject.get(t.projectId);
 			if (info && waitingKind(t.pendingRuntimeRequest)) info.needsYou = true;
 		}
-		return [...byProject.values()].sort((a, b) => a.project.title.localeCompare(b.project.title));
+		const result = [...byProject.values()].sort((a, b) => a.project.title.localeCompare(b.project.title));
+		if (this.frame) this.frame.projects = result;
+		return result;
 	}
 
 	current(): ProjectInfo | undefined {
+		if (this.frame?.hasCurrent) return this.frame.current;
 		const list = this.projects();
 		const cur = list.find((p) => p.project.id === this.currentProjectId);
-		if (cur) return cur;
+		if (cur) {
+			if (this.frame) {
+				this.frame.current = cur;
+				this.frame.hasCurrent = true;
+			}
+			return cur;
+		}
 		// The chosen project can drop out for a moment (a re-snapshot clears threads page by page) or stay hidden.
 		// Show a fallback, but keep the chosen id so the project comes back when its threads do.
 		const fallback = list.find((p) => p.needsYou) ?? [...list].sort((a, b) => b.lastActive - a.lastActive)[0];
-		if (!this.currentProjectId) this.currentProjectId = fallback?.project.id;
-		else this.debug?.(`current project not listed: ${this.currentProjectId.slice(0, 10)} among ${list.map((p) => p.project.id.slice(0, 10)).join(",")} (threads ${this.client.threads.size})`);
+		if (!this.currentProjectId && fallback) {
+			this.currentProjectId = fallback.project.id;
+			void this.preferences?.selectProject(fallback.project.id).catch(() => this.debug?.("Could not save initial project selection"));
+		} else if (this.currentProjectId) {
+			this.debug?.(`current project not listed: ${this.currentProjectId.slice(0, 10)} among ${list.map((p) => p.project.id.slice(0, 10)).join(",")} (threads ${this.client.threads.size})`);
+		}
+		if (this.frame) {
+			this.frame.current = fallback;
+			this.frame.hasCurrent = true;
+		}
 		return fallback;
 	}
 
@@ -65,14 +121,14 @@ export class Board {
 		return list[(i - 1 + list.length) % list.length];
 	}
 
-	cyclePrevious(): void {
+	async cyclePrevious(): Promise<void> {
 		const prev = this.previousProject();
-		if (prev) this.currentProjectId = prev.project.id;
+		if (prev) await this.selectProject(prev.project.id);
 	}
 
-	cycleProject(): void {
+	async cycleProject(): Promise<void> {
 		const next = this.nextProject();
-		if (next) this.currentProjectId = next.project.id;
+		if (next) await this.selectProject(next.project.id);
 	}
 
 	nextProject(): ProjectInfo | undefined {
@@ -84,35 +140,33 @@ export class Board {
 		return list[(i + 1) % list.length];
 	}
 
-	/** True while any open thread is working or waiting on you. Restarting T3 would interrupt it. */
-	busy(): boolean {
-		return [...this.client.threads.values()].some((t) => {
-			if (t.archivedAt || t.deletedAt) return false;
-			const p = this.phaseOf(t);
-			return p === "working" || p === "approval" || p === "input";
-		});
-	}
-
 	/** How many other projects have something waiting on you. */
 	othersNeedingYou(): number {
+		if (this.frame?.othersNeedingYou !== undefined) return this.frame.othersNeedingYou;
 		const cur = this.current();
-		return this.projects().filter((p) => p.needsYou && p.project.id !== cur?.project.id).length;
+		const count = this.projects().filter((p) => p.needsYou && p.project.id !== cur?.project.id).length;
+		if (this.frame) this.frame.othersNeedingYou = count;
+		return count;
 	}
 
 	/** The thread the progress bar follows: one that needs you, else one that is working, else the latest. */
-	activeThread(): ThreadShell | undefined {
-		const cur = this.current();
+	activeThread(projectId?: string): ThreadShell | undefined {
+		const cur = projectId ? this.projects().find((p) => p.project.id === projectId) : this.current();
 		if (!cur) return undefined;
-		const rank = (t: ThreadShell) => (this.phaseOf(t) === "approval" || this.phaseOf(t) === "input" ? 0 : this.phaseOf(t) === "working" ? 1 : 2);
-		return [...cur.threads].sort((a, b) => rank(a) - rank(b) || Date.parse(b.updatedAt) - Date.parse(a.updatedAt))[0];
+		const rank = (t: ThreadShell) => {
+			const p = this.phaseOf(t);
+			return p === "approval" || p === "input" ? 0 : p === "working" ? 1 : 2;
+		};
+		return cur.threads
+			.map((t) => ({ t, r: rank(t), u: Date.parse(t.updatedAt) || 0 }))
+			.sort((a, b) => a.r - b.r || b.u - a.u)[0]?.t;
 	}
 
 	phaseOf(t: ThreadShell): Phase {
-		const all = [...this.client.threads.values()];
 		const own = waitingKind(t.pendingRuntimeRequest);
 		if (own) return own;
-		const child = all.find((c) => c.id !== t.id && (c.lineage.rootThreadId === t.id || c.lineage.parentThreadId === t.id) && waitingKind(c.pendingRuntimeRequest));
-		if (child) return waitingKind(child.pendingRuntimeRequest)!;
+		const childKind = this.childWaitingPhase(t.id);
+		if (childKind) return childKind;
 		switch (t.activityRunStatus ?? t.status) {
 			case "running":
 			case "starting":
@@ -131,6 +185,33 @@ export class Board {
 			default:
 				return "idle";
 		}
+	}
+
+	private childWaitingPhase(threadId: string): Phase | undefined {
+		if (this.frame) {
+			if (!this.frame.childWaiting) {
+				const map = new Map<string, Phase>();
+				for (const c of this.client.threads.values()) {
+					const k = waitingKind(c.pendingRuntimeRequest);
+					if (!k) continue;
+					if (c.lineage.rootThreadId && c.lineage.rootThreadId !== c.id && !map.has(c.lineage.rootThreadId)) {
+						map.set(c.lineage.rootThreadId, k);
+					}
+					if (c.lineage.parentThreadId && c.lineage.parentThreadId !== c.id && !map.has(c.lineage.parentThreadId)) {
+						map.set(c.lineage.parentThreadId, k);
+					}
+				}
+				this.frame.childWaiting = map;
+			}
+			return this.frame.childWaiting.get(threadId);
+		}
+		for (const c of this.client.threads.values()) {
+			if (c.id !== threadId && (c.lineage.rootThreadId === threadId || c.lineage.parentThreadId === threadId)) {
+				const k = waitingKind(c.pendingRuntimeRequest);
+				if (k) return k;
+			}
+		}
+		return undefined;
 	}
 
 	/** Progress of the active thread's latest todo list. */
@@ -152,19 +233,22 @@ export class Board {
 
 	/** The oldest question waiting in the current project, with its questions once loaded. */
 	question(): (Waiting & { questions: Question[] | "loading" | "error" }) | undefined {
-		const w = this.oldestWaiting((r) => r.kind === "user_input");
+		const w = this.oldestWaiting((r) => INPUT_KINDS.has(r.kind));
 		if (!w) return undefined;
-		let q = this.questions.get(w.request.id);
-		if (!q) {
-			q = "loading";
-			this.questions.set(w.request.id, q);
-			this.client
-				.getQuestions(w.thread.id, w.request.id)
-				.then((list) => this.questions.set(w.request.id, list))
-				.catch(() => this.questions.set(w.request.id, "error"))
-				.finally(this.changed);
+		if (w.request.kind === "mcp-elicitation") return { ...w, questions: [] };
+		const entry = this.questions.get(w.request.id);
+		if (entry?.state === "ready") return { ...w, questions: entry.list };
+		if (entry?.state === "loading") return { ...w, questions: "loading" };
+		if (entry?.state === "error" && (!this.online || Date.now() - entry.failedAt < QUESTION_RETRY_MS)) {
+			return { ...w, questions: "error" };
 		}
-		return { ...w, questions: q };
+		this.questions.set(w.request.id, { state: "loading" });
+		this.client
+			.getQuestions(w.thread.id, w.request.id)
+			.then((list) => this.questions.set(w.request.id, { state: "ready", list }))
+			.catch(() => this.questions.set(w.request.id, { state: "error", failedAt: Date.now() }))
+			.finally(this.changed);
+		return { ...w, questions: "loading" };
 	}
 
 	/** Providers for the usage and plan keys: Claude, then Codex accounts, then Cursor, then the rest. */
@@ -178,16 +262,36 @@ export class Board {
 	private oldestWaiting(match: (r: PendingRequest) => boolean): Waiting | undefined {
 		const cur = this.current();
 		if (!cur) return undefined;
+		return this.waitingRequests(new Set([cur.project.id]), match)[0];
+	}
+
+	needsYouQueue(): Waiting[] {
+		return this.waitingRequests(new Set(this.projects().map((p) => p.project.id)), (r) => waitingKind(r) !== undefined);
+	}
+
+	async selectProject(id: string): Promise<void> {
+		this.currentProjectId = id;
+		if (this.frame) {
+			this.frame.current = undefined;
+			this.frame.hasCurrent = false;
+			this.frame.othersNeedingYou = undefined;
+		}
+		await this.preferences?.selectProject(id);
+	}
+
+	private waitingRequests(projectIds: Set<string>, match: (r: PendingRequest) => boolean): Waiting[] {
 		return [...this.client.threads.values()]
-			.filter((t) => t.projectId === cur.project.id && !t.archivedAt && t.pendingRuntimeRequest && match(t.pendingRuntimeRequest))
+			.filter((t) => projectIds.has(t.projectId) && !t.archivedAt && !t.deletedAt && t.pendingRuntimeRequest && match(t.pendingRuntimeRequest))
 			.map((t) => ({ thread: t, request: t.pendingRuntimeRequest! }))
-			.sort((a, b) => Date.parse(a.request.createdAt) - Date.parse(b.request.createdAt))[0];
+			.sort((a, b) => Date.parse(a.request.createdAt) - Date.parse(b.request.createdAt));
 	}
 }
 
 function waitingKind(r: PendingRequest | null): Phase | undefined {
-	if (!r || r.kind === "auth_refresh") return undefined;
-	return r.kind === "user_input" ? "input" : "approval";
+	if (!r) return undefined;
+	if (APPROVAL_KINDS.has(r.kind)) return "approval";
+	if (INPUT_KINDS.has(r.kind)) return "input";
+	return undefined;
 }
 
 function isListed(t: ThreadShell): boolean {

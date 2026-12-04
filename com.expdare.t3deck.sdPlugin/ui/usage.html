@@ -55,6 +55,7 @@
 		let uuid;
 		let actionUUID;
 		let settings = {};
+		let lastProviders = [];
 		const select = document.getElementById("provider");
 
 		function send(message) {
@@ -87,7 +88,7 @@
 		}
 
 		select.addEventListener("change", () => {
-			settings = select.value ? { ...settings, provider: select.value } : Object.fromEntries(Object.entries(settings).filter(([k]) => k !== "provider"));
+			settings = { ...settings, provider: select.value };
 			send({ event: "setSettings", context: uuid, payload: settings });
 		});
 
@@ -107,9 +108,19 @@
 				send({ event: "sendToPlugin", action: actionUUID, context: uuid, payload: { event: "getProviders" } });
 			};
 			socket.onmessage = (e) => {
-				const msg = JSON.parse(e.data);
-				if (msg.event === "sendToPropertyInspector" && msg.payload && msg.payload.event === "providers") fill(msg.payload.providers || []);
-				else if (msg.event === "didReceiveSettings" && msg.payload) settings = msg.payload.settings || {};
+				let msg;
+				try {
+					msg = JSON.parse(e.data);
+				} catch {
+					return;
+				}
+				if (msg.event === "sendToPropertyInspector" && msg.payload && msg.payload.event === "providers") {
+					lastProviders = msg.payload.providers || [];
+					fill(lastProviders);
+				} else if (msg.event === "didReceiveSettings" && msg.payload) {
+					settings = msg.payload.settings || {};
+					fill(lastProviders);
+				}
 			};
 		};
 	</script>

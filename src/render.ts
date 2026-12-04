@@ -25,6 +25,11 @@ export function offlineKey(): string {
 	return svg(frame(C.bg) + ring() + glyph("plug", 72, 56, 44, C.dim) + label(72, 112, "T3 offline", 15, C.muted, 600));
 }
 
+export function needsYouKey(count: number): string {
+	const color = count ? C.amber : C.muted;
+	return svg(frame(C.bg) + ring(count ? color : undefined) + glyph("alert", 72, 48, 46, color) + label(72, 111, String(count), 32, color, 800));
+}
+
 export function projectKey(p: { title: string; index: number; count: number; needsYou: boolean; others: number; direction?: "prev" | "next" }): string {
 	const lines = wrap(p.title, 11).slice(0, 2);
 	const title = lines.map((l, i) => label(72, (lines.length === 1 ? 98 : 88) + i * 21, l, 19, C.text, 700)).join("");
@@ -66,14 +71,22 @@ export function answerKey(decision: "accept" | "decline", w: { kind: string; tit
 	);
 }
 
-export function usageKey(p: { name: string; driver: string; badge?: string; remaining?: number; resetsAt?: string } | undefined): string {
+export function usageKey(p: { name: string; driver: string; badge?: string; remaining?: number; resetsAt?: string; windowTag?: string } | undefined): string {
 	if (!p) return svg(frame(C.bg) + borderGauge(0, C.track) + label(72, 80, "—", 22, C.muted));
 	const r = p.remaining;
 	const color = r === undefined ? C.dim : r > 50 ? C.green : r > 20 ? C.amber : C.crimson;
+	const caption =
+		p.windowTag && p.resetsAt
+			? ellipsis(`${p.windowTag} · ${shortReset(p.resetsAt)}`, 18)
+			: p.windowTag
+				? ellipsis(p.windowTag, 18)
+				: p.resetsAt
+					? resetLabel(p.resetsAt)
+					: "";
 	const center =
 		logoMark(p.driver, 72, 50, 44, p.badge) +
 		(r === undefined ? label(72, 102, "n/a", 22, C.muted, 700) : label(72, 104, `${Math.round(r)}%`, 26, C.text, 800)) +
-		(p.resetsAt ? label(72, 123, resetLabel(p.resetsAt), 12, C.muted, 500) : "");
+		(caption ? label(72, 123, caption, 12, C.muted, 500) : "");
 	// Out of quota: the whole key turns red, with a full red border.
 	if (r !== undefined && Math.round(r) <= 0) return svg(frame("#5C0E1C") + borderGauge(1, C.crimson) + center);
 	return svg(frame(C.bg) + borderGauge(r === undefined ? 0 : r / 100, color) + center);
@@ -113,10 +126,10 @@ function borderGauge(frac: number, color: string): string {
 }
 
 export function planKey(p: { driver: string; badge?: string; plan: string; authed: boolean } | undefined): string {
-	if (!p) return svg(frame(C.bg) + label(72, 80, "—", 22, C.muted));
+	if (!p) return svg(frame(C.bg) + ring() + label(72, 80, "—", 22, C.muted));
 	const lines = wrap(p.plan, 13).slice(0, 2);
 	const text = lines.map((l, i) => label(72, 104 + i * 19, l, 16, C.text, 700)).join("");
-	return svg(frame(C.bg, p.authed ? undefined : C.amber) + logoMark(p.driver, 72, 50, 52, p.badge) + text);
+	return svg(frame(C.bg) + ring(p.authed ? undefined : C.amber) + logoMark(p.driver, 72, 50, 52, p.badge) + text);
 }
 
 /** An answerable option: amber ring, number badge, the option centred and the question's header as the caption. */
@@ -145,31 +158,10 @@ export function stopKey(working: boolean): string {
 	return svg(frame(C.bg) + tint(C.crimson) + ring(C.crimson) + glyph("stopSign", 72, 52, 56, C.crimson) + label(72, 110, "Stop", 19, C.text, 700));
 }
 
-export function updateKey(u: { status: string; installed?: string; latest?: string }): string {
-	const build = (v?: string) => v?.split(".").pop() ?? "";
-	const key = (color: string | undefined, icon: string, iconColor: string, main: string, caption = "") =>
-		svg(frame(C.bg) + ring(color) + glyph("package", 67, 47, 54, C.muted) + `<rect x="75" y="51" width="30" height="30" rx="6" fill="${C.bg}"/>` + glyph(icon, 90, 66, 27, iconColor) + label(72, 102, main, main.length > 8 ? 16 : 20, C.text, 700) + (caption ? label(72, 122, caption, 12, C.muted, 500) : ""));
-	switch (u.status) {
-		case "current":
-			return key(undefined, "check", C.green, build(u.installed));
-		case "available":
-			return key(C.amber, "download", C.amber, "Update", `${build(u.installed)} → ${build(u.latest)}`);
-		case "staging":
-			return key(C.amber, "download", C.amber, "Downloading", build(u.latest));
-		case "ready":
-			return key(C.blue, "refresh", C.blue, "Restart", `→ ${build(u.latest)}`);
-		case "checking":
-			return key(undefined, "refresh", C.muted, "Checking");
-		default:
-			return key(undefined, "question", C.muted, "Unknown");
-	}
-}
-
 // ---------- pieces ----------
 
-function frame(fill: string, outline?: string): string {
-	const base = `<rect x="2" y="2" width="140" height="140" rx="20" fill="${fill}"/>`;
-	return outline ? base + `<rect x="5" y="5" width="134" height="134" rx="17" fill="none" stroke="${outline}" stroke-width="6"/>` : base;
+function frame(fill: string): string {
+	return `<rect x="2" y="2" width="140" height="140" rx="20" fill="${fill}"/>`;
 }
 
 function label(x: number, y: number, s: string, size: number, fill: string, weight = 600, opacity = 1): string {
@@ -179,10 +171,10 @@ function label(x: number, y: number, s: string, size: number, fill: string, weig
 
 function dotsRow(index: number, count: number, y: number): string {
 	if (count <= 1) return "";
-	const n = Math.min(count, 8);
+	if (count > 8) return label(72, y + 4, `${index + 1}/${count}`, 12, C.muted, 700);
 	const gap = 12;
-	const start = 72 - ((n - 1) * gap) / 2;
-	return Array.from({ length: n }, (_, i) => `<circle cx="${start + i * gap}" cy="${y}" r="${i === Math.min(index, n - 1) ? 4.5 : 3}" fill="${i === Math.min(index, n - 1) ? C.text : C.dim}"/>`).join("");
+	const start = 72 - ((count - 1) * gap) / 2;
+	return Array.from({ length: count }, (_, i) => `<circle cx="${start + i * gap}" cy="${y}" r="${i === index ? 4.5 : 3}" fill="${i === index ? C.text : C.dim}"/>`).join("");
 }
 
 /** Provider mark centred at (cx, cy) inside a square of `size`. Codex accounts beyond the first get a number badge. */
@@ -213,8 +205,6 @@ function glyph(name: string, cx: number, cy: number, size: number, color: string
 	switch (name) {
 		case "reply":
 			return `<g ${t}><path d="M5 3h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-8l-5 3v-3H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z" fill="${color}" opacity="0.16"/><path d="M5 3h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-8l-5 3v-3H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z" ${line(1.8)}/></g>`;
-		case "package":
-			return `<g ${t}><path d="M3 7l9-4 9 4v11l-9 4-9-4Z" fill="${color}" opacity="0.16"/><path d="M3 7l9-4 9 4v11l-9 4-9-4ZM3 7l9 4 9-4M12 11v11M7.5 5l9 4v5" ${line(1.7)}/></g>`;
 		case "approve":
 		case "deny": {
 			const symbol = name === "approve" ? "M6.5 12l3.5 3.5 7.5-7.5" : "M8 8l8 8M16 8l-8 8";
@@ -229,30 +219,10 @@ function glyph(name: string, cx: number, cy: number, size: number, color: string
 			const arrow = name === "projectPrev" ? "M15 11l-4 4 4 4M11 15h9" : "M16 11l4 4-4 4M11 15h9";
 			return `<g ${t}><path d="M3 18V5.5A1.5 1.5 0 0 1 4.5 4H9l2 3h8.5A1.5 1.5 0 0 1 21 8.5V9H9v11H5a2 2 0 0 1-2-2Z" fill="${C.muted}"/><path d="${arrow}" ${line(2.6)}/></g>`;
 		}
-		case "check":
-			return `<g ${t}><path d="M4 12.5l5 5L20 6.5" ${line(3)}/></g>`;
-		case "cross":
-			return `<g ${t}><path d="M6 6l12 12M18 6L6 18" ${line(3)}/></g>`;
-		case "checkCircle":
-			return `<g ${t}><circle cx="12" cy="12" r="10" ${stroke}/><path d="M7.5 12.5l3 3 6-6.5" ${stroke}/></g>`;
-		case "download":
-			return `<g ${t}><path d="M12 3v12M7 10.5l5 5 5-5M4 20h16" ${stroke}/></g>`;
-		case "refresh":
-			return `<g ${t}><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7" ${stroke}/></g>`;
-		case "question":
-			return `<g ${t}><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3h11A2.5 2.5 0 0 1 20 5.5v9a2.5 2.5 0 0 1-2.5 2.5H11l-5 4v-4h0.5A2.5 2.5 0 0 1 4 14.5z" ${stroke}/><path d="M9.8 8.2a2.3 2.3 0 1 1 3.1 2.2c-.6.3-.9.8-.9 1.4" ${stroke}/><circle cx="12" cy="14.3" r="0.9" fill="${color}"/></g>`;
 		case "folder":
 			return `<g ${t}><path d="M3 6.5A2.5 2.5 0 0 1 5.5 4H9l2 2.5h7.5A2.5 2.5 0 0 1 21 9v8.5a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17.5z" fill="${color}"/></g>`;
-		case "dots":
-			return `<g ${t}><circle cx="5" cy="12" r="2.2" fill="${color}"/><circle cx="12" cy="12" r="2.2" fill="${color}"/><circle cx="19" cy="12" r="2.2" fill="${color}"/></g>`;
 		case "alert":
 			return `<g ${t}><circle cx="12" cy="12" r="10" ${stroke}/><path d="M12 7v6" ${stroke}/><circle cx="12" cy="16.8" r="1.1" fill="${color}"/></g>`;
-		case "pause":
-			return `<g ${t}><circle cx="12" cy="12" r="10" ${stroke}/><path d="M10 9v6M14 9v6" ${stroke}/></g>`;
-		case "stop":
-			return `<g ${t}><rect x="5" y="5" width="14" height="14" rx="3" fill="${color}"/></g>`;
-		case "chevronLeft":
-			return `<g ${t}><path d="M15 4l-8 8 8 8" ${line(3)}/></g>`;
 		case "plug":
 			return `<g ${t}><path d="M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4" ${stroke}/></g>`;
 		default:
@@ -260,31 +230,36 @@ function glyph(name: string, cx: number, cy: number, size: number, color: string
 	}
 }
 
-function phaseLook(phase: Phase | undefined): { icon: string; color: string; text: string } {
+function phaseLook(phase: Phase | undefined): { color: string; text: string } {
 	switch (phase) {
 		case "approval":
-			return { icon: "alert", color: C.amber, text: "Needs approval" };
+			return { color: C.amber, text: "Needs approval" };
 		case "input":
-			return { icon: "question", color: C.amber, text: "Has a question" };
+			return { color: C.amber, text: "Has a question" };
 		case "working":
-			return { icon: "dots", color: C.blue, text: "Working" };
+			return { color: C.blue, text: "Working" };
 		case "done":
-			return { icon: "checkCircle", color: C.green, text: "Done" };
+			return { color: C.green, text: "Done" };
 		case "error":
-			return { icon: "alert", color: C.crimson, text: "Error" };
+			return { color: C.crimson, text: "Error" };
 		case "stopped":
-			return { icon: "pause", color: C.muted, text: "Stopped" };
+			return { color: C.muted, text: "Stopped" };
 		default:
-			return { icon: "pause", color: C.dim, text: "Idle" };
+			return { color: C.dim, text: "Idle" };
 	}
 }
 
-function resetLabel(iso: string): string {
+function shortReset(iso: string): string {
 	const d = new Date(iso);
 	const hours = (d.getTime() - Date.now()) / 3_600_000;
 	if (hours < 0) return "resetting";
-	if (hours < 24) return `resets ${d.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" }).replace(" ", "").toLowerCase()}`;
-	return `resets ${d.toLocaleDateString("en-US", { weekday: "short" })}`;
+	if (hours < 24) return d.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" }).replace(" ", "").toLowerCase();
+	return d.toLocaleDateString("en-US", { weekday: "short" });
+}
+
+function resetLabel(iso: string): string {
+	const s = shortReset(iso);
+	return s === "resetting" ? s : `resets ${s}`;
 }
 
 function svg(inner: string): string {
@@ -319,14 +294,18 @@ function esc(s: string): string {
 
 // ---------- Neo info bar (232×50) ----------
 
-export function infobarImage(i: { online: boolean; tone: "alert" | "working" | "done" | "idle"; line: string; sub?: string; done?: number; total?: number }): string {
+export function infobarImage(i: { online: boolean; tone: "alert" | "working" | "done" | "idle"; line: string; sub?: string; done?: number; total?: number; otherWaiting?: number }): string {
 	const now = new Date();
 	const time = now.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" }).replace(" ", "").toLowerCase();
 	const day = now.toLocaleDateString("en-US", { weekday: "short", day: "numeric" });
 	const accent = !i.online ? C.dim : i.tone === "alert" ? C.amber : i.tone === "working" ? C.blue : i.tone === "done" ? C.green : C.muted;
 	const bg = i.tone === "alert" && i.online ? "#3A2A0E" : C.bg;
+	const hasBadge = i.online && (i.otherWaiting ?? 0) > 0 && i.tone !== "alert";
 	const left = (s: string, x: number, y: number, size: number, fill: string, weight = 600) => `<text x="${x}" y="${y}" font-size="${size}" font-weight="${weight}" fill="${fill}">${esc(s)}</text>`;
-	let body = `<circle cx="10" cy="16" r="4.5" fill="${accent}"/>` + left(ellipsis(i.online ? i.line : "T3 offline", 22), 20, 21, 15, C.text, 700);
+	let body = `<circle cx="10" cy="16" r="4.5" fill="${accent}"/>` + left(ellipsis(i.online ? i.line : "T3 offline", hasBadge ? 18 : 22), 20, 21, 15, C.text, 700);
+	if (hasBadge) {
+		body += `<rect x="146" y="6" width="18" height="18" rx="4" fill="${C.amber}"/>` + label(155, 19, String(i.otherWaiting), 12, C.bg, 800);
+	}
 	if (i.online && i.total) {
 		const pct = Math.min(1, (i.done ?? 0) / i.total);
 		body += `<rect x="8" y="31" width="120" height="9" rx="3" fill="${C.track}"/>` + (pct > 0 ? `<rect x="8" y="31" width="${Math.max(6, 120 * pct).toFixed(1)}" height="9" rx="3" fill="${pct >= 1 ? C.green : C.crimson}"/>` : "") + left(`${i.done}/${i.total}`, 134, 40, 12, C.muted, 700);

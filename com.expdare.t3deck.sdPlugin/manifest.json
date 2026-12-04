@@ -10,7 +10,7 @@
 	"SDKVersion": 3,
 	"UUID": "com.expdare.t3deck",
 	"Software": {
-		"MinimumVersion": "7.1"
+		"MinimumVersion": "7.6"
 	},
 	"OS": [
 		{
@@ -41,10 +41,10 @@
 		{
 			"Name": "Current Project",
 			"UUID": "com.expdare.t3deck.projectcurrent",
-			"Icon": "imgs/project",
+			"Icon": "imgs/projectcurrent",
 			"Controllers": ["Keypad"],
 			"SupportedInMultiActions": false,
-			"States": [{ "Image": "imgs/project-key", "ShowTitle": false }]
+			"States": [{ "Image": "imgs/projectcurrent-key", "ShowTitle": false }]
 		},
 		{
 			"Name": "Progress",
@@ -60,6 +60,14 @@
 					"ShowTitle": false
 				}
 			]
+		},
+		{
+			"Name": "Needs You",
+			"UUID": "com.expdare.t3deck.needsyou",
+			"Icon": "imgs/needsyou",
+			"Controllers": ["Keypad"],
+			"SupportedInMultiActions": false,
+			"States": [{ "Image": "imgs/needsyou-key", "ShowTitle": false }]
 		},
 		{
 			"Name": "Approve",
@@ -123,7 +131,8 @@
 			]
 		},
 		{
-			"Name": "T3 Update",
+			"Name": "Focus T3 (Legacy)",
+			"VisibleInActionsList": false,
 			"UUID": "com.expdare.t3deck.update",
 			"Icon": "imgs/update",
 			"Controllers": [
@@ -139,6 +148,7 @@
 		},
 		{
 			"Name": "Subscription",
+			"VisibleInActionsList": false,
 			"UUID": "com.expdare.t3deck.plan",
 			"Icon": "imgs/plan",
 			"Controllers": [
@@ -155,14 +165,14 @@
 		{
 			"Name": "Info Bar",
 			"UUID": "com.expdare.t3deck.infobar",
-			"Icon": "imgs/progress",
+			"Icon": "imgs/infobar",
 			"Controllers": [
 				"Neo"
 			],
 			"SupportedInMultiActions": false,
 			"States": [
 				{
-					"Image": "imgs/progress-key"
+					"Image": "imgs/infobar-key"
 				}
 			]
 		},
@@ -184,14 +194,14 @@
 		{
 			"Name": "Stop Turn",
 			"UUID": "com.expdare.t3deck.stop",
-			"Icon": "imgs/deny",
+			"Icon": "imgs/stop",
 			"Controllers": [
 				"Keypad"
 			],
 			"SupportedInMultiActions": false,
 			"States": [
 				{
-					"Image": "imgs/deny-key",
+					"Image": "imgs/stop-key",
 					"ShowTitle": false
 				}
 			]
@@ -199,14 +209,14 @@
 		{
 			"Name": "Previous Project",
 			"UUID": "com.expdare.t3deck.projectprev",
-			"Icon": "imgs/project",
+			"Icon": "imgs/projectprev",
 			"Controllers": [
 				"Keypad"
 			],
 			"SupportedInMultiActions": false,
 			"States": [
 				{
-					"Image": "imgs/project-key",
+					"Image": "imgs/projectprev-key",
 					"ShowTitle": false
 				}
 			]

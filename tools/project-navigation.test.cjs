@@ -1,33 +1,30 @@
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
-const vm = require("node:vm");
 const { test } = require("node:test");
-const ts = require("typescript");
+const { loadSource } = require("./test-helpers.cjs");
 
-function loadSource(name, mocks = {}) {
-	const exports = {};
-	const code = ts.transpileModule(fs.readFileSync(path.join(__dirname, "../src", `${name}.ts`), "utf8"), {
-		compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
-	}).outputText;
-	vm.runInNewContext(code, {
-		exports, process, setTimeout, clearTimeout,
-		require: (id) => id in mocks ? mocks[id] : require(id),
-	});
-	return exports;
-}
-
-function setup() {
+function setup(mocks = {}) {
 	const calls = [];
-	const sdk = { logger: { warn: () => {} } };
+	const focusCalls = [];
+	const sdk = { logger: { warn: () => {}, info: () => {} } };
 	const actions = loadSource("actions", {
 		"@elgato/streamdeck": { __esModule: true, default: sdk, action: () => (type) => type, SingletonAction: class {} },
-		"./render": { projectKey: (p) => p },
+		"./render": {
+			projectKey: (p) => p,
+			usageKey: (p) => p,
+			needsYouKey: (count) => count,
+			progressKey: (t, p) => ({ t, p }),
+			askKey: (o, n) => ({ o, n }),
+			focusKey: () => "focus",
+		},
+		...mocks,
 	});
 	const { Board } = loadSource("board");
 	const client = {
-		state: "online", projects: new Map(), threads: new Map(),
-		openProject: async (id) => calls.push(id),
+		state: "online",
+		projects: new Map(),
+		threads: new Map(),
+		openThread: async (id) => calls.push(id),
+		focusApp: async () => focusCalls.push(true),
 	};
 	for (const [id, title] of [["a", "Alpha"], ["b", "Beta"], ["c", "Gamma"]]) {
 		client.projects.set(id, { id, title, workspaceRoot: `E:\\${title}` });
@@ -36,9 +33,47 @@ function setup() {
 	const board = new Board(client, () => {});
 	const ctx = { client, board, refresh: () => {} };
 	let alerts = 0;
-	const event = { action: { showAlert: async () => { alerts++; } } };
-	return { actions, client, board, ctx, event, calls, alerts: () => alerts };
+	const event = { action: { id: "key-1", showAlert: async () => { alerts++; } } };
+	return { actions, client, board, ctx, event, calls, focusCalls, alerts: () => alerts };
 }
+
+test("legacy Update key only focuses the running app, even with a staged Nightly", async () => {
+	const commands = [];
+	const { T3Client } = loadSource("t3client", {
+		"node:child_process": {
+			execFile: (file, args, _opts, cb) => {
+				commands.push({ file, args });
+				if (file === "powershell.exe") cb(null, "D:\\Apps\\T3 Code (Beta).exe\r\n");
+				else cb(null, "");
+			},
+		},
+	});
+	const s = setup();
+	const realClient = new T3Client("http://127.0.0.1:3773", {}, () => {});
+	const unexpectedUpdate = () => assert.fail("Legacy key must not call the updater");
+	const ctx = {
+		...s.ctx,
+		client: realClient,
+		updates: { state: { status: "ready", installed: "0.1.10", latest: "0.1.11-nightly.20261117.4851" }, stage: unexpectedUpdate, restart: unexpectedUpdate, check: unexpectedUpdate },
+	};
+	await new s.actions.UpdateAction(ctx).onKeyDown(s.event);
+	assert.equal(commands.length, 2);
+	assert.equal(commands[0].file, "powershell.exe");
+	assert.equal(commands[1].file, "D:\\Apps\\T3 Code (Beta).exe");
+	assert.deepEqual(structuredClone(commands[1].args), []);
+	const script = commands[0].args.at(-1);
+	assert.doesNotMatch(script, /Start-Process|Stop-Process|taskkill|Invoke-WebRequest|installer|t3code-updater/i);
+});
+
+test("FocusAction and UpdateAction alert if focusApp fails", async () => {
+	const s = setup();
+	s.client.focusApp = async () => {
+		throw new Error("No running T3 desktop window found");
+	};
+	await new s.actions.FocusAction(s.ctx).onKeyDown(s.event);
+	await new s.actions.UpdateAction(s.ctx).onKeyDown(s.event);
+	assert.equal(s.alerts(), 2);
+});
 
 test("next/previous handlers navigate to the newly selected project and wrap", async () => {
 	const s = setup();
@@ -52,6 +87,22 @@ test("next/previous handlers navigate to the newly selected project and wrap", a
 	await prev.onKeyDown(s.event);
 	await next.onKeyDown(s.event);
 	assert.deepEqual(s.calls, ["b", "a", "c", "a"]);
+});
+
+test("corrupt/unwritable preferences do not block project or Needs You navigation", async () => {
+	const s = setup();
+	s.ctx.preferences = {
+		selectProject: async () => {
+			throw new Error("Preferences were not loaded");
+		},
+	};
+	s.board = new (loadSource("board").Board)(s.client, () => {}, s.ctx.preferences);
+	s.ctx.board = s.board;
+	await new s.actions.ProjectAction(s.ctx).onKeyDown(s.event);
+	await new s.actions.CurrentProjectAction(s.ctx).onKeyDown(s.event);
+	await new s.actions.PreviousProjectAction(s.ctx).onKeyDown(s.event);
+	assert.deepEqual(s.calls, ["b", "b", "a"]);
+	assert.equal(s.alerts(), 0);
 });
 
 test("empty project list alerts without launching anything", async () => {
@@ -91,46 +142,200 @@ test("three project keys show previous/current/next; centre opens without cyclin
 
 test("navigation failure is handled with a key alert", async () => {
 	const s = setup();
-	s.client.openProject = async () => { throw new Error("Desktop unavailable"); };
+	s.client.openThread = async () => {
+		throw new Error("Desktop unavailable");
+	};
 	await new s.actions.ProjectAction(s.ctx).onKeyDown(s.event);
 	assert.equal(s.alerts(), 1);
 });
 
-test("packaged CLI gets literal paths, serializes presses and recovers after failure", async () => {
+test("provider choices restore after losing native settings and explicit By position stays cleared", () => {
+	const s = setup();
+	const saved = new Map();
+	s.ctx.preferences = {
+		provider: (id) => saved.get(id),
+		selectProvider: async (id, value) => {
+			saved.set(id, value);
+		},
+	};
+	s.board.providers = () => [
+		{ instanceId: "codex", driver: "codex", displayName: "Codex" },
+		{ instanceId: "cursor", driver: "cursor", displayName: "Cursor" },
+	];
+	const restoredSettings = [];
+	const key = { id: "key", isKey: () => true, coordinates: { row: 0, column: 0 }, device: { id: "neo" }, setSettings: async (value) => { restoredSettings.push(value); } };
+	const original = new s.actions.UsageAction(s.ctx);
+	original.onWillAppear({ action: key, payload: { settings: { provider: "cursor" } } });
+	original.onWillDisappear({ action: key });
+	const restored = new s.actions.UsageAction(s.ctx);
+	restored.actions = [key];
+	restored.onWillAppear({ action: key, payload: { settings: {} } });
+	assert.equal(restored.draw(0, key).driver, "cursor");
+	assert.equal(restoredSettings[0].provider, "cursor");
+	restored.onDidReceiveSettings({ action: key, payload: { settings: { provider: "" } } });
+	assert.equal(saved.get("key"), "");
+	assert.equal(restored.draw(0, key).driver, "codex");
+});
+
+test("rapid project presses open each selected destination while persistence is pending", async () => {
+	const s = setup();
+	s.ctx.preferences = { selectProject: async () => {} };
+	const next = new s.actions.ProjectAction(s.ctx);
+	await Promise.all([next.onKeyDown(s.event), next.onKeyDown(s.event)]);
+	assert.deepEqual(s.calls, ["b", "c"]);
+});
+
+test("desktop deep links target existing threads, serialize presses and recover after failure", async () => {
 	const calls = [];
 	const { T3Client } = loadSource("t3client", {
-		"node:child_process": { execFile: (...args) => calls.push(args) },
+		"node:child_process": {
+			execFile: (...args) => {
+				if (args[0] === "powershell.exe") {
+					assert.match(args[1].at(-1), /MainWindowHandle/);
+					args[3](null, "D:\\Apps\\T3 Code (Beta).exe\r\n");
+				} else calls.push(args);
+			},
+		},
 	});
 	const client = new T3Client("http://127.0.0.1:3773", {}, () => {});
-	const workspaceRoot = "E:\\Projects & tools\\$project'; literal";
-	client.projects.set("a", { workspaceRoot });
-	client.projects.set("b", { workspaceRoot: "E:\\Other" });
-	const first = client.openProject("a");
+	client.applyConfig({ type: "snapshot", config: { environment: { environmentId: "desktop-env" }, providers: [] } });
+	client.threads.set("mcp:a/b", { id: "mcp:a/b", projectId: "a" });
+	client.threads.set("b", { id: "b", projectId: "b" });
+	const first = client.openThread("mcp:a/b");
 	const rejected = assert.rejects(first, /could not open/);
-	const second = client.openProject("b");
-	await Promise.resolve();
+	const second = client.openThread("b");
+	await new Promise(setImmediate);
 	assert.equal(calls.length, 1);
 	const [exe, args, options, finish] = calls[0];
-	assert.match(exe, /T3 Code \(Nightly\)\.exe$/);
-	assert.equal(args[1], "app");
-	assert.equal(args[2], workspaceRoot);
+	assert.match(exe, /T3 Code \(Beta\)\.exe$/);
+	assert.equal(exe, "D:\\Apps\\T3 Code (Beta).exe");
+	assert.equal(args.length, 1);
+	assert.equal(args[0], "t3code://threads/desktop-env/mcp%3Aa%2Fb");
 	assert.equal(options.shell, undefined);
-	assert.equal(options.env.ELECTRON_RUN_AS_NODE, "1");
+	assert.equal(options.env.ELECTRON_RUN_AS_NODE, undefined);
 	assert.equal(options.timeout, 20000);
 	finish(new Error("Desktop unavailable"));
 	await rejected;
+	await new Promise(setImmediate);
 	assert.equal(calls.length, 2);
-	assert.equal(calls[1][1][2], "E:\\Other");
-	calls[1][3](null);
+	assert.equal(calls[1][1][0], "t3code://threads/desktop-env/b");
+	calls[1][3](Object.assign(new Error("Secondary instance"), { code: 130 }));
 	await second;
 });
 
-test("unknown and non-Windows projects do not launch the desktop CLI", async () => {
+test("desktop process PID caching skips PowerShell while alive and re-discovers after failure", async () => {
+	let psCount = 0;
+	let failNextLaunch = false;
+	const launches = [];
+	const { T3Client } = loadSource("t3client", {
+		"node:child_process": {
+			execFile: (file, args, _opts, cb) => {
+				if (file === "powershell.exe") {
+					psCount++;
+					assert.match(args.at(-1), /MainWindowHandle/);
+					assert.match(args.at(-1), /\$all \| Select-Object -First 1/);
+					cb(null, `${process.pid}\tD:\\Apps\\T3 Code (Beta).exe\r\n`);
+				} else {
+					launches.push({ file, args });
+					if (failNextLaunch) {
+						failNextLaunch = false;
+						cb(new Error("Exited"));
+					} else {
+						cb(null, "");
+					}
+				}
+			},
+		},
+	});
+	const client = new T3Client("http://127.0.0.1:3773", {}, () => {});
+	client.applyConfig({ type: "snapshot", config: { environment: { environmentId: "env" }, providers: [] } });
+	client.threads.set("t1", { id: "t1", projectId: "a" });
+	await client.openThread("t1");
+	await client.focusApp();
+	assert.equal(psCount, 1);
+	assert.deepEqual(structuredClone(launches.map((l) => l.args)), [["t3code://threads/env/t1"], []]);
+	failNextLaunch = true;
+	await assert.rejects(client.focusApp(), /Could not focus/);
+	await client.focusApp();
+	assert.equal(psCount, 2);
+});
+
+test("missing or closed threads and missing environment do not launch anything", async () => {
 	const { T3Client } = loadSource("t3client", {
 		"node:child_process": { execFile: () => assert.fail("must not launch") },
 	});
 	const client = new T3Client("http://127.0.0.1:3773", {}, () => {});
-	client.projects.set("remote", { workspaceRoot: "/home/user/project" });
-	await assert.rejects(client.openProject("missing"), /local Windows workspace/);
-	await assert.rejects(client.openProject("remote"), /local Windows workspace/);
+	client.threads.set("live", { id: "live" });
+	await assert.rejects(client.openThread("live"), /environment/);
+	client.applyConfig({ type: "snapshot", config: { environment: { environmentId: "env" }, providers: [] } });
+	client.threads.set("closed", { id: "closed", archivedAt: "2026-11-16T00:00:00Z" });
+	await assert.rejects(client.openThread("missing"), /thread/);
+	await assert.rejects(client.openThread("closed"), /thread/);
+});
+
+test("project buttons open the project's waiting/running thread rather than its newest idle thread", async () => {
+	const s = setup();
+	s.client.threads.set("running", { id: "running", projectId: "b", activityRunStatus: "running", updatedAt: "2026-11-14T00:00:00Z", lineage: {} });
+	await new s.actions.ProjectAction(s.ctx).onKeyDown(s.event);
+	assert.deepEqual(s.calls, ["running"]);
+	s.client.threads.set("waiting", { id: "waiting", projectId: "b", pendingRuntimeRequest: { kind: "permission" }, updatedAt: "2026-11-13T00:00:00Z", lineage: {} });
+	await new s.actions.CurrentProjectAction(s.ctx).onKeyDown(s.event);
+	assert.deepEqual(s.calls, ["running", "waiting"]);
+	await new s.actions.PreviousProjectAction(s.ctx).onKeyDown(s.event);
+	assert.deepEqual(s.calls, ["running", "waiting", "a"]);
+});
+
+test("Needs You opens the oldest request, cycles queue on repeat presses, and ignores failing prefs", async () => {
+	const s = setup();
+	s.ctx.preferences = {
+		selectProject: async () => {
+			throw new Error("unwritable");
+		},
+	};
+	s.board = new (loadSource("board").Board)(s.client, () => {}, s.ctx.preferences);
+	s.ctx.board = s.board;
+	const key = new s.actions.NeedsYouAction(s.ctx);
+	const ask = s.client.threads.get("b");
+	ask.pendingRuntimeRequest = { id: "ask", kind: "user_input", createdAt: "2026-11-17T01:00:00Z" };
+	s.client.threads.get("a").pendingRuntimeRequest = { id: "approve", kind: "command", createdAt: "2026-11-17T02:00:00Z" };
+	s.client.threads.get("c").pendingRuntimeRequest = { id: "auth", kind: "auth_refresh", createdAt: "2026-11-17T00:00:00Z" };
+	assert.equal(key.draw(), 2);
+	await key.onKeyDown(s.event);
+	assert.equal(s.board.current().project.id, "b");
+	await key.onKeyDown(s.event);
+	assert.equal(s.board.current().project.id, "a");
+	ask.pendingRuntimeRequest = null;
+	await key.onKeyDown(s.event);
+	assert.equal(s.board.current().project.id, "a");
+	assert.equal(s.board.approval().request.id, "approve");
+	assert.deepEqual(s.calls, ["b", "a", "a"]);
+	assert.equal(s.alerts(), 0);
+});
+
+test("ProgressAction opens active thread when available or focuses app when none", async () => {
+	const s = setup();
+	const progress = new s.actions.ProgressAction(s.ctx);
+	await progress.onKeyDown(s.event);
+	assert.deepEqual(s.calls, ["a"]);
+	s.client.threads.clear();
+	await progress.onKeyDown(s.event);
+	assert.equal(s.focusCalls.length, 1);
+});
+
+test("AskAction overflow/fallback keys deep-link to waiting thread and fall back to focusApp", async () => {
+	const s = setup();
+	const ask = s.client.threads.get("a");
+	ask.pendingRuntimeRequest = { id: "q1", kind: "user_input", createdAt: "2026-11-17T01:00:00Z" };
+	s.board.question = () => ({ thread: ask, request: ask.pendingRuntimeRequest, questions: "loading" });
+	const key = new s.actions.AskAction(s.ctx);
+	const keyAction = { id: "ask-0", isKey: () => true, coordinates: { row: 0, column: 0 }, device: { id: "neo" }, showAlert: async () => {} };
+	key.draw(0, keyAction, 3);
+	await key.onKeyDown({ action: keyAction });
+	assert.deepEqual(s.calls, ["a"]);
+
+	s.client.openThread = async () => {
+		throw new Error("boom");
+	};
+	await key.onKeyDown({ action: keyAction });
+	assert.equal(s.focusCalls.length, 1);
 });

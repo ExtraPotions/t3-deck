@@ -28,7 +28,16 @@ export type ThreadShell = {
 
 export type ProjectShell = { id: string; title: string; workspaceRoot: string; archivedAt?: string | null };
 
-export type UsageWindow = { id: string; kind: string; label: string; usedPercent: number; resetsAt?: string };
+export type UsageWindow = {
+	id: string;
+	kind: string;
+	label: string;
+	usedPercent: number;
+	resetsAt?: string;
+	modelIds?: string[];
+	providerIds?: string[];
+	windowDurationMins?: number;
+};
 
 export type Provider = {
 	instanceId: string;
@@ -56,7 +65,7 @@ type TokenStore = { load(): Promise<string | undefined>; save(token: string): Pr
 type Pending = { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: NodeJS.Timeout };
 
 const ORCHESTRATION_PROTOCOL = "2";
-const T3_CLI = path.join(os.homedir(), ".t3", "bin", "t3.cmd");
+const T3_CLI = process.env.T3_CLI || path.join(os.homedir(), ".t3", "bin", "t3.cmd");
 
 export class T3Client extends EventEmitter {
 	state: ConnectionState = "connecting";
@@ -77,10 +86,15 @@ export class T3Client extends EventEmitter {
 	private snapshotSequence: number | undefined;
 	private pending = new Map<string, Pending>();
 	private pingTimer: NodeJS.Timeout | undefined;
+	private retryTimer: NodeJS.Timeout | undefined;
 	private retryDelay = 2000;
+	private lastActivityAt = 0;
+	private disposed = false;
 	private changeTimer: NodeJS.Timeout | undefined;
 	private reissued = false;
 	private projectNavigation: Promise<void> = Promise.resolve();
+	private cachedProcess: { pid: number; path: string } | undefined;
+	private environmentId: string | undefined;
 
 	constructor(
 		private readonly baseUrl: string,
@@ -91,7 +105,30 @@ export class T3Client extends EventEmitter {
 	}
 
 	start(): void {
+		this.disposed = false;
 		void this.connect();
+	}
+
+	stop(): void {
+		this.disposed = true;
+		clearInterval(this.pingTimer);
+		this.pingTimer = undefined;
+		clearTimeout(this.retryTimer);
+		this.retryTimer = undefined;
+		clearTimeout(this.changeTimer);
+		this.changeTimer = undefined;
+		for (const [, p] of this.pending) {
+			clearTimeout(p.timer);
+			p.reject(new Error("T3 Code client stopped"));
+		}
+		this.pending.clear();
+		const ws = this.ws;
+		this.ws = undefined;
+		try {
+			ws?.close();
+		} catch {
+			/* already closed */
+		}
 	}
 
 	/** Sends one orchestration command and resolves when the server accepts it. */
@@ -99,23 +136,80 @@ export class T3Client extends EventEmitter {
 		return this.call("orchestration.dispatchCommand", { commandId: randomUUID(), ...command });
 	}
 
-	/** Uses the installed CLI's desktop activation channel, in key-press order. */
-	openProject(projectId: string): Promise<void> {
-		const workspaceRoot = this.projects.get(projectId)?.workspaceRoot;
-		if (!workspaceRoot || !/^(?:[a-z]:[\\/]|\\\\[^\\]+\\[^\\]+)/i.test(workspaceRoot)) return Promise.reject(new Error("Project has no local Windows workspace"));
-		const install = path.join(process.env.LOCALAPPDATA ?? path.join(os.homedir(), "AppData", "Local"), "Programs", "t3code");
-		// Run the packaged CLI directly so cmd.exe cannot interpret characters in workspace paths.
-		const open = () => new Promise<void>((resolve, reject) => {
-			execFile(path.join(install, "T3 Code (Nightly).exe"), [path.join(install, "resources", "server.asar", "apps", "server", "dist", "bin.mjs"), "app", workspaceRoot], {
-				windowsHide: true,
-				timeout: 20_000,
-				env: { ...process.env, ELECTRON_RUN_AS_NODE: "1", T3CODE_DESKTOP_CLI_LAUNCHER: "1" },
-			}, (err) => {
-				if (err) reject(new Error("T3 Code could not open the selected project"));
-				else resolve();
+	/** Desktop thread links navigate existing threads; `t3 app` creates a draft instead. */
+	openThread(threadId: string): Promise<void> {
+		const thread = this.threads.get(threadId);
+		if (!thread || thread.archivedAt || thread.deletedAt) return Promise.reject(new Error("No open thread to navigate to"));
+		if (!this.environmentId) return Promise.reject(new Error("T3 environment is not loaded"));
+		const link = `t3code://threads/${encodeURIComponent(this.environmentId)}/${encodeURIComponent(threadId)}`;
+		return this.launchDesktop([link], "T3 Code could not open the selected thread");
+	}
+
+	/** Reveals the running T3 Code desktop window via Electron's second-instance handoff. */
+	focusApp(): Promise<void> {
+		return this.launchDesktop([], "Could not focus T3 Code");
+	}
+
+	private async discoverDesktopExe(): Promise<string> {
+		if (this.cachedProcess) {
+			try {
+				process.kill(this.cachedProcess.pid, 0);
+				return this.cachedProcess.path;
+			} catch {
+				this.cachedProcess = undefined;
+			}
+		}
+		const psCmd =
+			"$all = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -like 'T3 Code*' -and $_.Path }); " +
+			"$p = $all | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1; " +
+			"if (-not $p) { $p = $all | Select-Object -First 1 }; " +
+			'if ($p) { "$($p.Id)`t$($p.Path)" }';
+		return new Promise<string>((resolve, reject) => {
+			execFile("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", psCmd], { windowsHide: true, timeout: 10_000 }, (err, stdout) => {
+				const line = stdout.split(/\r?\n/).find((l) => l.trim().length > 0)?.trim();
+				if (err || !line) return reject(new Error("No running T3 desktop window found"));
+				const tab = line.indexOf("\t");
+				if (tab !== -1) {
+					const pid = Number.parseInt(line.slice(0, tab), 10);
+					const exePath = line.slice(tab + 1).trim();
+					if (!exePath) return reject(new Error("No running T3 desktop window found"));
+					if (Number.isInteger(pid) && pid > 0) this.cachedProcess = { pid, path: exePath };
+					resolve(exePath);
+				} else {
+					resolve(line);
+				}
 			});
 		});
-		this.projectNavigation = this.projectNavigation.then(open, open);
+	}
+
+	private launchDesktop(args: string[], errorMessage: string): Promise<void> {
+		const env = { ...process.env };
+		delete env.ELECTRON_RUN_AS_NODE;
+		delete env.T3CODE_DESKTOP_CLI_LAUNCHER;
+		const run = async () => {
+			const executable = await this.discoverDesktopExe();
+			return new Promise<void>((resolve, reject) => {
+				execFile(
+					executable,
+					args,
+					{
+						windowsHide: true,
+						timeout: 20_000,
+						env,
+					},
+					(err) => {
+						// T3's secondary instance forwards argv, then interrupts its Effect runtime (exit 130).
+						if (err && err.code !== 130) {
+							this.cachedProcess = undefined;
+							reject(new Error(errorMessage));
+						} else {
+							resolve();
+						}
+					},
+				);
+			});
+		};
+		this.projectNavigation = this.projectNavigation.then(run, run);
 		return this.projectNavigation;
 	}
 
@@ -176,16 +270,20 @@ export class T3Client extends EventEmitter {
 	}
 
 	private async connect(): Promise<void> {
+		clearTimeout(this.retryTimer);
+		this.retryTimer = undefined;
+		if (this.disposed) return;
 		this.setState("connecting");
 		try {
 			const ticket = await this.getTicket();
+			if (this.disposed) return;
 			const url = new URL("/ws", this.baseUrl.replace(/^http/, "ws"));
 			url.searchParams.set("wsTicket", ticket);
 			url.searchParams.set("orchestrationProtocol", ORCHESTRATION_PROTOCOL);
 			url.searchParams.set("clientSurface", "cli");
 			this.open(url.toString());
 		} catch (e) {
-			this.fail(e instanceof Error ? e.message : String(e));
+			if (!this.disposed) this.fail(e instanceof Error ? e.message : String(e));
 		}
 	}
 
@@ -194,7 +292,7 @@ export class T3Client extends EventEmitter {
 		if (!token) token = await this.issueToken();
 		let res = await this.requestTicket(token);
 		if (res.status === 401 || res.status === 403) {
-			// One fresh token per plugin run; after that stay offline rather than minting sessions in a loop.
+			// One fresh token per connection cycle; after that stay offline rather than minting sessions in a loop.
 			if (this.reissued) throw new Error(`T3 rejected the plugin's token again (${res.status}); restart the plugin to retry`);
 			this.reissued = true;
 			this.log("T3 token was rejected; issuing a new one");
@@ -209,9 +307,9 @@ export class T3Client extends EventEmitter {
 
 	private async requestTicket(token: string): Promise<Response> {
 		const headers = { authorization: `Bearer ${token}` };
-		const res = await fetch(new URL("/api/auth/websocket-ticket/rpc", this.baseUrl), { method: "POST", headers });
+		const res = await fetch(new URL("/api/auth/websocket-ticket/rpc", this.baseUrl), { method: "POST", headers, signal: AbortSignal.timeout(10_000) });
 		if (res.status !== 404) return res;
-		return fetch(new URL("/api/auth/websocket-ticket", this.baseUrl), { method: "POST", headers });
+		return fetch(new URL("/api/auth/websocket-ticket", this.baseUrl), { method: "POST", headers, signal: AbortSignal.timeout(10_000) });
 	}
 
 	/** Asks the local T3 CLI for a bearer session limited to reading and operating threads. */
@@ -235,12 +333,23 @@ export class T3Client extends EventEmitter {
 		const ws = new WebSocket(url);
 		this.ws = ws;
 		ws.onopen = () => {
+			if (this.ws !== ws || this.disposed) return;
+			this.lastActivityAt = Date.now();
 			this.shellId = this.openStream("orchestration.subscribeShell", { omitIdleSubagents: true, omitOlderSettled: true });
 			this.configId = this.openStream("subscribeServerConfig", {});
 			clearInterval(this.pingTimer);
-			this.pingTimer = setInterval(() => this.send({ _tag: "Ping" }), 25_000);
+			this.pingTimer = setInterval(() => {
+				if (this.ws !== ws) return;
+				if (Date.now() - this.lastActivityAt > 60_000) {
+					this.fail("connection timed out");
+					return;
+				}
+				this.send({ _tag: "Ping" });
+			}, 25_000);
 		};
 		ws.onmessage = (event) => {
+			if (this.ws !== ws) return;
+			this.lastActivityAt = Date.now();
 			if (typeof event.data !== "string") return;
 			try {
 				this.handle(JSON.parse(event.data));
@@ -258,6 +367,8 @@ export class T3Client extends EventEmitter {
 
 	private handle(msg: any): void {
 		switch (msg._tag) {
+			case "Pong":
+				return;
 			case "Chunk": {
 				const items: any[] = msg.values ?? [];
 				if (msg.requestId === this.shellId) items.forEach((i) => this.applyShell(i));
@@ -267,8 +378,8 @@ export class T3Client extends EventEmitter {
 				return;
 			}
 			case "Exit": {
-				if (msg.requestId === this.shellId || msg.requestId === this.configId) return this.fail("a T3 stream ended");
-				if (msg.requestId === this.threadStreamId) {
+				if ((this.shellId && msg.requestId === this.shellId) || (this.configId && msg.requestId === this.configId)) return this.fail("a T3 stream ended");
+				if (this.threadStreamId && msg.requestId === this.threadStreamId) {
 					this.threadStreamId = "";
 					return;
 				}
@@ -289,6 +400,12 @@ export class T3Client extends EventEmitter {
 	private applyShell(item: any): void {
 		switch (item.kind) {
 			case "snapshot": {
+				// Repository enrichment snapshots carry only changed projects, never authoritative threads.
+				if (item.resolvedRepositoryIdentityRoots !== undefined) {
+					for (const p of item.snapshot?.projects ?? []) this.projects.set(p.id, p);
+					this.emitChange();
+					return;
+				}
 				// Items that share a sequence number are pages of one snapshot: merge them.
 				if (item.snapshot?.snapshotSequence !== this.snapshotSequence) {
 					this.threads.clear();
@@ -299,6 +416,7 @@ export class T3Client extends EventEmitter {
 				for (const p of item.snapshot?.projects ?? []) this.projects.set(p.id, p);
 				this.retryDelay = 2000;
 				if (this.state !== "online") {
+					this.reissued = false;
 					this.log(`T3 online: ${this.threads.size} threads in first snapshot page`);
 					this.setState("online");
 					if (this.followedThreadId) this.openThreadStream(this.followedThreadId);
@@ -328,11 +446,42 @@ export class T3Client extends EventEmitter {
 	}
 
 	private applyConfig(item: any): void {
-		const list: Provider[] | undefined = item.type === "snapshot" ? item.config?.providers : item.type === "providerStatuses" || item.type === "providerStatusDeltas" ? item.payload?.providers : undefined;
-		if (!list) return;
+		if (item.type === "snapshot") {
+			this.environmentId = item.config?.environment?.environmentId;
+			const list: Provider[] | undefined = item.config?.providers;
+			if (!Array.isArray(list)) return;
+			this.replaceProviders(list);
+			this.emitChange();
+			return;
+		}
+		if (item.type === "providerStatuses") {
+			const list: Provider[] | undefined = item.payload?.providers;
+			if (!Array.isArray(list)) return;
+			this.replaceProviders(list);
+			this.emitChange();
+			return;
+		}
+		if (item.type === "providerStatusDeltas") {
+			const list: Provider[] | undefined = item.payload?.providers;
+			if (!Array.isArray(list) || list.length === 0) return;
+			const known = new Set(this.providerOrder);
+			for (const p of list) {
+				if (!known.has(p.instanceId)) {
+					known.add(p.instanceId);
+					this.providerOrder.push(p.instanceId);
+				}
+				this.providers.set(p.instanceId, { ...this.providers.get(p.instanceId), ...p });
+			}
+			this.emitChange();
+		}
+	}
+
+	private replaceProviders(list: Provider[]): void {
 		this.providerOrder = list.map((p) => p.instanceId);
-		for (const p of list) this.providers.set(p.instanceId, { ...this.providers.get(p.instanceId), ...p });
-		this.emitChange();
+		const next = new Map<string, Provider>();
+		for (const p of list) next.set(p.instanceId, { ...this.providers.get(p.instanceId), ...p });
+		this.providers.clear();
+		for (const [id, p] of next) this.providers.set(id, p);
 	}
 
 	private applyThread(item: any): void {
@@ -346,7 +495,14 @@ export class T3Client extends EventEmitter {
 	}
 
 	private fail(reason: string): void {
+		this.environmentId = undefined;
 		clearInterval(this.pingTimer);
+		this.pingTimer = undefined;
+		clearTimeout(this.retryTimer);
+		this.retryTimer = undefined;
+		this.shellId = "";
+		this.configId = "";
+		this.threadStreamId = "";
 		const ws = this.ws;
 		this.ws = undefined;
 		try {
@@ -362,12 +518,13 @@ export class T3Client extends EventEmitter {
 		this.threads.clear();
 		this.projects.clear();
 		this.followedPlans.clear();
-		this.threadStreamId = "";
 		this.snapshotSequence = undefined;
 		this.log(`T3 offline: ${reason}; retrying in ${this.retryDelay / 1000}s`);
 		this.setState("offline", reason);
-		setTimeout(() => void this.connect(), this.retryDelay);
-		this.retryDelay = Math.min(this.retryDelay * 2, 30_000);
+		if (!this.disposed) {
+			this.retryTimer = setTimeout(() => void this.connect(), this.retryDelay);
+			this.retryDelay = Math.min(this.retryDelay * 2, 30_000);
+		}
 	}
 }
 
