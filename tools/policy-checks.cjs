@@ -292,10 +292,11 @@ function checkUiRules({ uiFiles }) {
 	return result(errors);
 }
 
-function checkRepoHooksSetup({ rootDir, hooksPath }) {
+function checkRepoHooksSetup({ rootDir, localHooksPath, hooksPath }) {
 	const errors = [];
-	if (hooksPath !== ".githooks") {
-		errors.push(`git core.hooksPath must be ".githooks", got ${JSON.stringify(hooksPath)}`);
+	const local = localHooksPath ?? hooksPath ?? "";
+	if (local) {
+		errors.push(`Repo-local git core.hooksPath must be unset so global hooks run; got ${JSON.stringify(local)}`);
 	}
 	for (const hookName of ["pre-commit", "commit-msg"]) {
 		const hookFile = path.join(rootDir, ".githooks", hookName);
@@ -305,9 +306,6 @@ function checkRepoHooksSetup({ rootDir, hooksPath }) {
 		}
 		const content = fs.readFileSync(hookFile, "utf8");
 		if (content.includes("\r")) errors.push(`.githooks/${hookName} must use LF line endings`);
-		if (!content.includes("$GIT_COMMON_DIR/hooks/$HOOK_NAME")) {
-			errors.push(`.githooks/${hookName} must chain to existing .git/hooks/${hookName}`);
-		}
 		if (!content.includes("tools/git-hook-check.cjs")) {
 			errors.push(`.githooks/${hookName} must invoke tools/git-hook-check.cjs`);
 		}
@@ -329,13 +327,13 @@ function collectRepoState(rootDir) {
 	const trackedFiles = trackedRaw.split("\0").filter(Boolean);
 	const textTracked = trackedFiles.filter((f) => /\.(?:ts|js|cjs|mjs|json|md|html|css|py|ps1|sh|yml|yaml)$/i.test(f) || f.startsWith(".githooks/") || f === ".gitignore" || f === ".gitattributes");
 	const fileContents = readTextFiles(rootDir, textTracked);
-	let hooksPath = "";
+	let localHooksPath = "";
 	try {
-		hooksPath = execFileSync("git", ["config", "--local", "--get", "core.hooksPath"], { cwd: rootDir, encoding: "utf8" }).trim();
+		localHooksPath = execFileSync("git", ["config", "--local", "--get", "core.hooksPath"], { cwd: rootDir, encoding: "utf8" }).trim();
 	} catch {
-		hooksPath = "";
+		localHooksPath = "";
 	}
-	return { rootDir, pluginDir, pkg, manifest, gitignore, files: allFiles, srcFiles, uiFiles, trackedFiles, fileContents, hooksPath };
+	return { rootDir, pluginDir, pkg, manifest, gitignore, files: allFiles, srcFiles, uiFiles, trackedFiles, fileContents, localHooksPath };
 }
 
 module.exports = {

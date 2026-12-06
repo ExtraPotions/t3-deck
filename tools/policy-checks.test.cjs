@@ -139,19 +139,28 @@ test("checkUiRules passes on ui/ and fails on checkbox inputs or pill border-rad
 	assert.equal(checkUiRules({ uiFiles: { "ui/bad.html": ".btn { border-radius: 50%; }" } }).ok, false);
 });
 
-test("checkRepoHooksSetup passes on repo and fails on wrong hooksPath or CRLF hook", () => {
+test("checkRepoHooksSetup passes on repo and fails if repo core.hooksPath is set, hook missing, or CRLF", () => {
 	const repo = collectRepoState(ROOT);
-	assert.deepEqual(checkRepoHooksSetup({ rootDir: ROOT, hooksPath: repo.hooksPath }), { ok: true, errors: [] });
-	assert.equal(checkRepoHooksSetup({ rootDir: ROOT, hooksPath: "" }).ok, false);
+	assert.equal(repo.localHooksPath, "");
+	assert.deepEqual(checkRepoHooksSetup({ rootDir: ROOT, localHooksPath: repo.localHooksPath }), { ok: true, errors: [] });
+
+	const setLocalRes = checkRepoHooksSetup({ rootDir: ROOT, localHooksPath: ".githooks" });
+	assert.equal(setLocalRes.ok, false);
+	assert.match(setLocalRes.errors[0], /unset/);
 
 	const tmpRepo = fs.mkdtempSync(path.join(os.tmpdir(), "t3deck-hooks-check-"));
 	try {
 		fs.mkdirSync(path.join(tmpRepo, ".githooks"), { recursive: true });
-		fs.writeFileSync(path.join(tmpRepo, ".githooks", "pre-commit"), "#!/bin/sh\r\n$GIT_COMMON_DIR/hooks/$HOOK_NAME\r\nnode tools/git-hook-check.cjs\r\n");
-		fs.writeFileSync(path.join(tmpRepo, ".githooks", "commit-msg"), "#!/bin/sh\n$GIT_COMMON_DIR/hooks/$HOOK_NAME\nnode tools/git-hook-check.cjs\n");
-		const res = checkRepoHooksSetup({ rootDir: tmpRepo, hooksPath: ".githooks" });
+		fs.writeFileSync(path.join(tmpRepo, ".githooks", "pre-commit"), "#!/bin/sh\r\nnode tools/git-hook-check.cjs\r\n");
+		fs.writeFileSync(path.join(tmpRepo, ".githooks", "commit-msg"), "#!/bin/sh\nnode tools/git-hook-check.cjs\n");
+		const res = checkRepoHooksSetup({ rootDir: tmpRepo, localHooksPath: "" });
 		assert.equal(res.ok, false);
 		assert.match(res.errors[0], /LF/);
+
+		fs.rmSync(path.join(tmpRepo, ".githooks", "pre-commit"));
+		const missingRes = checkRepoHooksSetup({ rootDir: tmpRepo, localHooksPath: "" });
+		assert.equal(missingRes.ok, false);
+		assert.match(missingRes.errors[0], /Missing repo hook/);
 	} finally {
 		fs.rmSync(tmpRepo, { recursive: true, force: true });
 	}
