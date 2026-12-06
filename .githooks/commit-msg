@@ -1,0 +1,9 @@
+#!/bin/sh
+set -e
+HOOK_NAME="$(basename "$0")"
+GIT_COMMON_DIR="$(git rev-parse --git-common-dir)"
+if [ -x "$GIT_COMMON_DIR/hooks/$HOOK_NAME" ]; then
+  "$GIT_COMMON_DIR/hooks/$HOOK_NAME" "$@"
+fi
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+node "$REPO_ROOT/tools/git-hook-check.cjs" "$HOOK_NAME" "$@"
