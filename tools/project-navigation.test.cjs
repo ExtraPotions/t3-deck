@@ -2,6 +2,14 @@ const assert = require("node:assert/strict");
 const { test } = require("node:test");
 const { loadSource } = require("./test-helpers.cjs");
 
+const platformGlobals = (platform) => ({
+	process: Object.create(process, {
+		platform: { value: platform, enumerable: true },
+		env: { value: { ...process.env }, enumerable: true },
+		kill: { value: process.kill.bind(process), enumerable: true },
+	}),
+});
+
 function setup(mocks = {}) {
 	const calls = [];
 	const focusCalls = [];
@@ -39,15 +47,19 @@ function setup(mocks = {}) {
 
 test("legacy Update key only focuses the running app, even with a staged Nightly", async () => {
 	const commands = [];
-	const { T3Client } = loadSource("t3client", {
-		"node:child_process": {
-			execFile: (file, args, _opts, cb) => {
-				commands.push({ file, args });
-				if (file === "powershell.exe") cb(null, "D:\\Apps\\T3 Code (Beta).exe\r\n");
-				else cb(null, "");
+	const { T3Client } = loadSource(
+		"t3client",
+		{
+			"node:child_process": {
+				execFile: (file, args, _opts, cb) => {
+					commands.push({ file, args });
+					if (file === "powershell.exe") cb(null, "D:\\Apps\\T3 Code (Beta).exe\r\n");
+					else cb(null, "");
+				},
 			},
 		},
-	});
+		platformGlobals("win32"),
+	);
 	const s = setup();
 	const realClient = new T3Client("http://127.0.0.1:3773", {}, () => {});
 	const unexpectedUpdate = () => assert.fail("Legacy key must not call the updater");
@@ -187,16 +199,20 @@ test("rapid project presses open each selected destination while persistence is 
 
 test("desktop deep links target existing threads, serialize presses and recover after failure", async () => {
 	const calls = [];
-	const { T3Client } = loadSource("t3client", {
-		"node:child_process": {
-			execFile: (...args) => {
-				if (args[0] === "powershell.exe") {
-					assert.match(args[1].at(-1), /MainWindowHandle/);
-					args[3](null, "D:\\Apps\\T3 Code (Beta).exe\r\n");
-				} else calls.push(args);
+	const { T3Client } = loadSource(
+		"t3client",
+		{
+			"node:child_process": {
+				execFile: (...args) => {
+					if (args[0] === "powershell.exe") {
+						assert.match(args[1].at(-1), /MainWindowHandle/);
+						args[3](null, "D:\\Apps\\T3 Code (Beta).exe\r\n");
+					} else calls.push(args);
+				},
 			},
 		},
-	});
+		platformGlobals("win32"),
+	);
 	const client = new T3Client("http://127.0.0.1:3773", {}, () => {});
 	client.applyConfig({ type: "snapshot", config: { environment: { environmentId: "desktop-env" }, providers: [] } });
 	client.threads.set("mcp:a/b", { id: "mcp:a/b", projectId: "a" });
@@ -227,26 +243,30 @@ test("desktop process PID caching skips PowerShell while alive and re-discovers 
 	let psCount = 0;
 	let failNextLaunch = false;
 	const launches = [];
-	const { T3Client } = loadSource("t3client", {
-		"node:child_process": {
-			execFile: (file, args, _opts, cb) => {
-				if (file === "powershell.exe") {
-					psCount++;
-					assert.match(args.at(-1), /MainWindowHandle/);
-					assert.match(args.at(-1), /\$all \| Select-Object -First 1/);
-					cb(null, `${process.pid}\tD:\\Apps\\T3 Code (Beta).exe\r\n`);
-				} else {
-					launches.push({ file, args });
-					if (failNextLaunch) {
-						failNextLaunch = false;
-						cb(new Error("Exited"));
+	const { T3Client } = loadSource(
+		"t3client",
+		{
+			"node:child_process": {
+				execFile: (file, args, _opts, cb) => {
+					if (file === "powershell.exe") {
+						psCount++;
+						assert.match(args.at(-1), /MainWindowHandle/);
+						assert.match(args.at(-1), /\$all \| Select-Object -First 1/);
+						cb(null, `${process.pid}\tD:\\Apps\\T3 Code (Beta).exe\r\n`);
 					} else {
-						cb(null, "");
+						launches.push({ file, args });
+						if (failNextLaunch) {
+							failNextLaunch = false;
+							cb(new Error("Exited"));
+						} else {
+							cb(null, "");
+						}
 					}
-				}
+				},
 			},
 		},
-	});
+		platformGlobals("win32"),
+	);
 	const client = new T3Client("http://127.0.0.1:3773", {}, () => {});
 	client.applyConfig({ type: "snapshot", config: { environment: { environmentId: "env" }, providers: [] } });
 	client.threads.set("t1", { id: "t1", projectId: "a" });
@@ -258,6 +278,31 @@ test("desktop process PID caching skips PowerShell while alive and re-discovers 
 	await assert.rejects(client.focusApp(), /Could not focus/);
 	await client.focusApp();
 	assert.equal(psCount, 2);
+});
+
+test("macOS deep links and focus use open without PowerShell", async () => {
+	const calls = [];
+	const { T3Client } = loadSource(
+		"t3client",
+		{
+			"node:child_process": {
+				execFile: (file, args, _opts, cb) => {
+					calls.push({ file, args });
+					cb(null, "");
+				},
+			},
+		},
+		platformGlobals("darwin"),
+	);
+	const client = new T3Client("http://127.0.0.1:3773", {}, () => {});
+	client.applyConfig({ type: "snapshot", config: { environment: { environmentId: "mac-env" }, providers: [] } });
+	client.threads.set("t1", { id: "t1", projectId: "a" });
+	await client.openThread("t1");
+	await client.focusApp();
+	assert.deepEqual(structuredClone(calls), [
+		{ file: "open", args: ["t3code://threads/mac-env/t1"] },
+		{ file: "open", args: ["-a", "T3 Code"] },
+	]);
 });
 
 test("missing or closed threads and missing environment do not launch anything", async () => {
