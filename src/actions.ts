@@ -1,19 +1,22 @@
 import type { JsonObject, JsonValue } from "@elgato/utils";
 import streamDeck, {
 	action,
+	type DialDownEvent,
+	type DialRotateEvent,
 	type DidReceiveSettingsEvent,
 	type KeyAction as SdKeyAction,
 	KeyDownEvent,
 	KeyUpEvent,
 	type SendToPluginEvent,
 	SingletonAction,
+	type TouchTapEvent,
 	WillAppearEvent,
 	WillDisappearEvent,
 } from "@elgato/streamdeck";
 
 import type { Board } from "./board";
-import { answerKey, askKey, focusKey, infobarImage, needsYouKey, offlineKey, planKey, progressKey, projectKey, stopKey, usageKey } from "./render";
-import type { Provider, T3Client, UsageWindow } from "./t3client";
+import { answerKey, askKey, dialStripImage, focusKey, infobarImage, modeKey, needsYouKey, offlineKey, planKey, progressKey, projectKey, stopKey, threadKey, triageKey, usageKey } from "./render";
+import type { Provider, RuntimeMode, T3Client, UsageWindow } from "./t3client";
 import type { Preferences } from "./preferences";
 
 type KeyAction = SdKeyAction<JsonObject>;
@@ -92,19 +95,63 @@ export class ProjectAction extends SlotAction {
 
 @action({ UUID: "com.expdare.t3deck.projectcurrent" })
 export class CurrentProjectAction extends SlotAction {
-	protected draw(): string {
+	private pinnedProject = new Map<string, string>();
+
+	override onWillAppear(ev: WillAppearEvent): void {
+		this.rememberPin(ev.action.id, ev.payload.settings);
+		super.onWillAppear(ev);
+	}
+
+	override onWillDisappear(ev: WillDisappearEvent): void {
+		this.pinnedProject.delete(ev.action.id);
+		super.onWillDisappear(ev);
+	}
+
+	override onDidReceiveSettings(ev: DidReceiveSettingsEvent): void {
+		this.rememberPin(ev.action.id, ev.payload.settings);
+		this.ctx.refresh();
+	}
+
+	override onSendToPlugin(ev: SendToPluginEvent<JsonValue, JsonObject>): void {
+		const msg = ev.payload as { event?: string } | null;
+		if (msg?.event !== "getProjects") return;
+		const projects = this.ctx.board.projects().map((p) => ({ value: p.project.id, label: p.project.title }));
+		void streamDeck.ui.sendToPropertyInspector({ event: "projects", projects });
+	}
+
+	private rememberPin(id: string, settings: JsonObject | undefined): void {
+		const pin = typeof settings?.project === "string" ? settings.project.trim() : "";
+		if (pin) this.pinnedProject.set(id, pin);
+		else this.pinnedProject.delete(id);
+	}
+
+	protected draw(_i?: number, a?: KeyAction): string {
 		const { board } = this.ctx;
 		const list = board.projects();
-		const cur = board.current();
-		if (!cur) return projectKey({ title: "No open threads", index: 0, count: 0, needsYou: false, others: 0 });
-		return projectKey({ title: cur.project.title, index: list.findIndex((p) => p.project.id === cur.project.id), count: list.length, needsYou: cur.needsYou, others: board.othersNeedingYou() });
+		const pin = a ? this.pinnedProject.get(a.id) : undefined;
+		const cur = pin ? list.find((p) => p.project.id === pin) : board.current();
+		if (!cur) return projectKey({ title: pin ? "Project idle" : "No open threads", index: 0, count: 0, needsYou: false, others: 0 });
+		return projectKey({
+			title: cur.project.title,
+			index: list.findIndex((p) => p.project.id === cur.project.id),
+			count: list.length,
+			needsYou: cur.needsYou,
+			others: pin ? 0 : board.othersNeedingYou(),
+		});
 	}
 
 	override async onKeyDown(ev: KeyDownEvent): Promise<void> {
-		const projectId = this.ctx.board.current()?.project.id;
+		const pin = this.pinnedProject.get(ev.action.id);
+		const projectId = pin || this.ctx.board.current()?.project.id;
 		if (projectId) {
-			void this.ctx.preferences?.selectProject(projectId).catch(() => streamDeck.logger.warn("Could not save selected project"));
+			try {
+				if (pin) await this.ctx.board.selectProject(projectId);
+				else void this.ctx.preferences?.selectProject(projectId).catch(() => streamDeck.logger.warn("Could not save selected project"));
+			} catch {
+				streamDeck.logger.warn("Could not save selected project");
+			}
 		}
+		this.ctx.refresh();
 		await openSelectedProject(this.ctx, ev, projectId);
 	}
 }
@@ -486,6 +533,7 @@ export class UsageAction extends SlotAction {
 		return usageKey({
 			name: p.displayName ?? p.instanceId,
 			driver: p.driver,
+			iconUrl: p.iconUrl,
 			badge: badgeOf(p, w),
 			remaining: w ? 100 - w.usedPercent : undefined,
 			resetsAt: w?.resetsAt,
@@ -503,7 +551,8 @@ export class UsageAction extends SlotAction {
 
 @action({ UUID: "com.expdare.t3deck.ask" })
 export class AskAction extends SlotAction {
-	private shown = new Map<string, { requestId: string; questionId: string; label: string }>();
+	private shown = new Map<string, { requestId: string; questionId: string; label: string; questionIndex: number; totalQuestions: number }>();
+	private progress = new Map<string, { index: number; answers: Record<string, string> }>();
 
 	override onWillDisappear(ev: WillDisappearEvent): void {
 		this.shown.delete(ev.action.id);
@@ -513,18 +562,27 @@ export class AskAction extends SlotAction {
 	protected draw(i: number, a: KeyAction, count: number): string {
 		this.shown.delete(a.id);
 		const q = this.ctx.board.question();
-		if (!q || guard.answered.has(q.request.id)) return askKey(undefined, i + 1);
+		if (!q || guard.answered.has(q.request.id)) {
+			if (q) this.progress.delete(q.request.id);
+			return askKey(undefined, i + 1);
+		}
 		if (q.questions === "loading") return i === 0 ? askKey({ n: 1, note: "Loading question" }) : askKey(undefined, i + 1);
 		const list = q.questions === "error" ? [] : q.questions;
-		const first = list[0];
-		if (!first || list.length > 1 || first.multiSelect) return i === 0 ? askKey({ n: 1, note: "Answer in T3" }) : askKey(undefined, i + 1);
-		const overflow = first.options.length > count;
-		if (overflow && i === count - 1) return askKey({ n: i + 1, header: first.header, note: "More in T3" });
-		const option = first.options[i];
+		if (list.length === 0 || list.some((item) => item.multiSelect)) return i === 0 ? askKey({ n: 1, note: "Answer in T3" }) : askKey(undefined, i + 1);
+		let step = this.progress.get(q.request.id);
+		if (!step || step.index >= list.length) {
+			step = { index: 0, answers: {} };
+			this.progress.set(q.request.id, step);
+		}
+		const current = list[step.index];
+		const header = list.length > 1 ? `${step.index + 1}/${list.length} ${current.header}` : current.header;
+		const overflow = current.options.length > count;
+		if (overflow && i === count - 1) return askKey({ n: i + 1, header, note: "More in T3" });
+		const option = current.options[i];
 		if (!option) return askKey(undefined, i + 1);
 		markShown(q.request.id);
-		this.shown.set(a.id, { requestId: q.request.id, questionId: first.id, label: option.label });
-		return askKey({ n: i + 1, header: first.header, text: option.label });
+		this.shown.set(a.id, { requestId: q.request.id, questionId: current.id, label: option.label, questionIndex: step.index, totalQuestions: list.length });
+		return askKey({ n: i + 1, header, text: option.label });
 	}
 
 	override async onKeyDown(ev: KeyDownEvent): Promise<void> {
@@ -550,7 +608,21 @@ export class AskAction extends SlotAction {
 			this.ctx.refresh();
 			return ev.action.showAlert();
 		}
-		await answer(this.ctx, ev, q.request.id, { type: "runtime-request.respond", threadId: q.thread.id, requestId: q.request.id, answers: { [shown.questionId]: shown.label } }, "question answer");
+		const step = this.progress.get(q.request.id) ?? { index: 0, answers: {} };
+		if (shown.questionIndex !== step.index) {
+			this.ctx.refresh();
+			return ev.action.showAlert();
+		}
+		step.answers[shown.questionId] = shown.label;
+		if (step.index + 1 < shown.totalQuestions) {
+			step.index += 1;
+			this.progress.set(q.request.id, step);
+			this.ctx.refresh();
+			return;
+		}
+		const answers = { ...step.answers };
+		this.progress.delete(q.request.id);
+		await answer(this.ctx, ev, q.request.id, { type: "runtime-request.respond", threadId: q.thread.id, requestId: q.request.id, answers }, "question answer");
 	}
 }
 
@@ -604,11 +676,17 @@ export class FocusAction extends SlotAction {
 	}
 }
 
+const FORCE_STOP_HOLD_MS = 1000;
+
 @action({ UUID: "com.expdare.t3deck.stop" })
 export class StopAction extends SlotAction {
 	private shown = new Map<string, { threadId: string; runId: string }>();
+	private holdTimers = new Map<string, NodeJS.Timeout>();
 
 	override onWillDisappear(ev: WillDisappearEvent): void {
+		const timer = this.holdTimers.get(ev.action.id);
+		if (timer) clearTimeout(timer);
+		this.holdTimers.delete(ev.action.id);
 		this.shown.delete(ev.action.id);
 		super.onWillDisappear(ev);
 	}
@@ -629,8 +707,17 @@ export class StopAction extends SlotAction {
 			this.ctx.refresh();
 			return void ev.action.showAlert();
 		}
+		const prev = this.holdTimers.get(ev.action.id);
+		if (prev) clearTimeout(prev);
+		const target = { threadId: t.id, runId: t.activeRunId };
+		const timer = setTimeout(() => {
+			this.holdTimers.delete(ev.action.id);
+			void this.forceStop(ev.action as unknown as KeyAction, target);
+		}, this.ctx.holdMs ?? FORCE_STOP_HOLD_MS);
+		timer.unref?.();
+		this.holdTimers.set(ev.action.id, timer);
 		try {
-			await this.ctx.client.dispatch({ type: "run.interrupt", threadId: t.id, runId: t.activeRunId, reason: "Stopped from Stream Deck" });
+			await this.ctx.client.dispatch({ type: "run.interrupt", threadId: target.threadId, runId: target.runId, reason: "Stopped from Stream Deck" });
 			streamDeck.logger.info("run.interrupt sent");
 			await ev.action.showOk();
 		} catch (e) {
@@ -638,6 +725,380 @@ export class StopAction extends SlotAction {
 			await ev.action.showAlert();
 		}
 		this.ctx.refresh();
+	}
+
+	override onKeyUp(ev: KeyUpEvent): void {
+		const timer = this.holdTimers.get(ev.action.id);
+		if (timer) {
+			clearTimeout(timer);
+			this.holdTimers.delete(ev.action.id);
+		}
+	}
+
+	private async forceStop(key: KeyAction, target: { threadId: string; runId: string }): Promise<void> {
+		const live = this.ctx.client.threads.get(target.threadId);
+		if (!live || live.activeRunId !== target.runId) return;
+		const keyAction = key as unknown as Partial<KeyAction>;
+		try {
+			await this.ctx.client.forceStopThread(target.threadId, target.runId);
+			streamDeck.logger.info("force stop thread sent");
+			await keyAction.showOk?.();
+		} catch (e) {
+			streamDeck.logger.warn(`force stop failed: ${e instanceof Error ? e.message : e}`);
+			await keyAction.showAlert?.();
+		} finally {
+			this.ctx.refresh();
+		}
+	}
+}
+
+/** Toggles the active thread between Default and Plan interaction modes. */
+@action({ UUID: "com.expdare.t3deck.interactionmode" })
+export class InteractionModeAction extends SlotAction {
+	protected draw(): string {
+		const t = this.ctx.board.activeThread();
+		if (!t) return modeKey("interaction", undefined);
+		return modeKey("interaction", t.interactionMode ?? "default", t.title);
+	}
+
+	override async onKeyDown(ev: KeyDownEvent): Promise<void> {
+		const t = this.ctx.board.activeThread();
+		if (!t) return ev.action.showAlert();
+		const next = t.interactionMode === "plan" ? "default" : "plan";
+		try {
+			await this.ctx.client.setInteractionMode(t.id, next);
+			streamDeck.logger.info(`interaction mode -> ${next}`);
+			await ev.action.showOk();
+		} catch (e) {
+			streamDeck.logger.warn(`interaction mode change failed: ${e instanceof Error ? e.message : e}`);
+			await ev.action.showAlert();
+		} finally {
+			this.ctx.refresh();
+		}
+	}
+}
+
+const RUNTIME_MODES: RuntimeMode[] = ["approval-required", "auto-accept-edits", "auto", "full-access"];
+
+/** Cycles the active thread's runtime permission mode (Ask -> Edits -> Auto -> Full). */
+@action({ UUID: "com.expdare.t3deck.runtimemode" })
+export class RuntimeModeAction extends SlotAction {
+	protected draw(): string {
+		const t = this.ctx.board.activeThread();
+		if (!t) return modeKey("runtime", undefined);
+		return modeKey("runtime", t.runtimeMode ?? "approval-required", t.title);
+	}
+
+	override async onKeyDown(ev: KeyDownEvent): Promise<void> {
+		const t = this.ctx.board.activeThread();
+		if (!t) return ev.action.showAlert();
+		const curIdx = RUNTIME_MODES.indexOf(t.runtimeMode ?? "approval-required");
+		const next = RUNTIME_MODES[(curIdx + 1) % RUNTIME_MODES.length];
+		try {
+			await this.ctx.client.setRuntimeMode(t.id, next);
+			streamDeck.logger.info(`runtime mode -> ${next}`);
+			await ev.action.showOk();
+		} catch (e) {
+			streamDeck.logger.warn(`runtime mode change failed: ${e instanceof Error ? e.message : e}`);
+			await ev.action.showAlert();
+		} finally {
+			this.ctx.refresh();
+		}
+	}
+}
+
+/** Active thread triage: short tap settles/reopens; long press (~600 ms) snoozes 1 h / wakes. */
+@action({ UUID: "com.expdare.t3deck.triage" })
+export class TriageAction extends SlotAction {
+	private holdTimers = new Map<string, NodeJS.Timeout>();
+	private holdFired = new Set<string>();
+
+	override onWillDisappear(ev: WillDisappearEvent): void {
+		const timer = this.holdTimers.get(ev.action.id);
+		if (timer) clearTimeout(timer);
+		this.holdTimers.delete(ev.action.id);
+		this.holdFired.delete(ev.action.id);
+		super.onWillDisappear(ev);
+	}
+
+	protected draw(): string {
+		const t = this.ctx.board.activeThread();
+		if (!t) return triageKey(undefined);
+		const snoozed = !!t.snoozedUntil && Date.parse(t.snoozedUntil) > Date.now();
+		return triageKey({ settled: t.settledOverride === "settled", snoozed, title: t.title });
+	}
+
+	override onKeyDown(ev: KeyDownEvent): void {
+		const id = ev.action.id;
+		const existing = this.holdTimers.get(id);
+		if (existing) clearTimeout(existing);
+		this.holdFired.delete(id);
+		const timer = setTimeout(() => {
+			this.holdTimers.delete(id);
+			this.holdFired.add(id);
+			void this.toggleSnooze(ev.action as unknown as KeyAction);
+		}, this.ctx.holdMs ?? LONG_PRESS_MS);
+		timer.unref?.();
+		this.holdTimers.set(id, timer);
+	}
+
+	override onKeyUp(ev: KeyUpEvent): void {
+		const id = ev.action.id;
+		const timer = this.holdTimers.get(id);
+		if (timer) {
+			clearTimeout(timer);
+			this.holdTimers.delete(id);
+		}
+		if (this.holdFired.delete(id)) return;
+		void this.toggleSettle(ev.action as unknown as KeyAction);
+	}
+
+	private async toggleSettle(key: KeyAction): Promise<void> {
+		const t = this.ctx.board.activeThread();
+		const keyAction = key as unknown as Partial<KeyAction>;
+		if (!t) return void keyAction.showAlert?.();
+		const nextSettled = t.settledOverride !== "settled";
+		try {
+			await this.ctx.client.settleThread(t.id, nextSettled);
+			streamDeck.logger.info(nextSettled ? "thread settled" : "thread reopened");
+			await keyAction.showOk?.();
+		} catch (e) {
+			streamDeck.logger.warn(`thread settle failed: ${e instanceof Error ? e.message : e}`);
+			await keyAction.showAlert?.();
+		} finally {
+			this.ctx.refresh();
+		}
+	}
+
+	private async toggleSnooze(key: KeyAction): Promise<void> {
+		const t = this.ctx.board.activeThread();
+		const keyAction = key as unknown as Partial<KeyAction>;
+		if (!t) return void keyAction.showAlert?.();
+		const isSnoozed = !!t.snoozedUntil && Date.parse(t.snoozedUntil) > Date.now();
+		try {
+			await this.ctx.client.snoozeThread(t.id, isSnoozed ? 0 : 60);
+			streamDeck.logger.info(isSnoozed ? "thread unsnoozed" : "thread snoozed 60m");
+			await keyAction.showOk?.();
+		} catch (e) {
+			streamDeck.logger.warn(`thread snooze failed: ${e instanceof Error ? e.message : e}`);
+			await keyAction.showAlert?.();
+		} finally {
+			this.ctx.refresh();
+		}
+	}
+}
+
+/** Shows the top open threads across projects in reading order for multi-key decks (MK.2 / XL). */
+@action({ UUID: "com.expdare.t3deck.thread" })
+export class ThreadSlotAction extends SlotAction {
+	private shown = new Map<string, { threadId: string; projectId: string }>();
+
+	override onWillDisappear(ev: WillDisappearEvent): void {
+		this.shown.delete(ev.action.id);
+		super.onWillDisappear(ev);
+	}
+
+	protected draw(i: number, a: KeyAction): string {
+		const item = this.ctx.board.activeThreads()[i];
+		if (!item) {
+			this.shown.delete(a.id);
+			return threadKey(undefined);
+		}
+		this.shown.set(a.id, { threadId: item.thread.id, projectId: item.thread.projectId });
+		return threadKey({ title: item.thread.title, project: item.projectTitle, phase: item.phase, index: i, tick: this.ctx.tick?.() ?? 0 });
+	}
+
+	override async onKeyDown(ev: KeyDownEvent): Promise<void> {
+		const target = this.shown.get(ev.action.id);
+		if (!target) return ev.action.showAlert();
+		try {
+			await this.ctx.board.selectProject(target.projectId);
+		} catch {
+			streamDeck.logger.warn("Could not save selected project");
+		}
+		try {
+			await this.ctx.client.openThread(target.threadId);
+		} catch (err) {
+			streamDeck.logger.warn(`thread slot open failed: ${err instanceof Error ? err.message : String(err)}`);
+			await ev.action.showAlert();
+		} finally {
+			this.ctx.refresh();
+		}
+	}
+}
+
+type DialMode = "projects" | "usage" | "queue";
+const DIAL_MODES: DialMode[] = ["projects", "usage", "queue"];
+
+/** Stream Deck+ Encoder dial: rotate to scrub Projects / Usage / Needs You, press to act, touch strip to switch mode. */
+@action({ UUID: "com.expdare.t3deck.dial" })
+export class DeckDialAction extends SingletonAction {
+	private last = new Map<string, string>();
+	private modeById = new Map<string, DialMode>();
+	private indexById = new Map<string, number>();
+
+	constructor(private readonly ctx: Ctx) {
+		super();
+	}
+
+	override async onWillAppear(ev: WillAppearEvent): Promise<void> {
+		const a = ev.action as unknown as { id: string; setFeedbackLayout?: (l: string) => Promise<void> };
+		await a.setFeedbackLayout?.("layouts/dial.json");
+		const saved = typeof ev.payload.settings?.mode === "string" && DIAL_MODES.includes(ev.payload.settings.mode as DialMode) ? (ev.payload.settings.mode as DialMode) : "projects";
+		this.modeById.set(a.id, saved);
+		this.last.delete(a.id);
+		this.ctx.refresh();
+	}
+
+	override onWillDisappear(ev: WillDisappearEvent): void {
+		this.last.delete(ev.action.id);
+		this.modeById.delete(ev.action.id);
+		this.indexById.delete(ev.action.id);
+	}
+
+	override onTouchTap(ev: TouchTapEvent): void {
+		const cur = this.modeById.get(ev.action.id) ?? "projects";
+		const next = DIAL_MODES[(DIAL_MODES.indexOf(cur) + 1) % DIAL_MODES.length];
+		this.modeById.set(ev.action.id, next);
+		this.indexById.set(ev.action.id, 0);
+		void (ev.action as unknown as { setSettings?: (s: JsonObject) => Promise<void> }).setSettings?.({ mode: next }).catch(() => {});
+		this.ctx.refresh();
+	}
+
+	override async onDialRotate(ev: DialRotateEvent): Promise<void> {
+		const ticks = ev.payload.ticks ?? 0;
+		if (ticks === 0) return;
+		const mode = this.modeById.get(ev.action.id) ?? "projects";
+		if (mode === "projects") {
+			try {
+				if (ticks > 0) await this.ctx.board.cycleProject();
+				else await this.ctx.board.cyclePrevious();
+			} catch {
+				streamDeck.logger.warn("Could not save selected project");
+			}
+			this.ctx.refresh();
+			return;
+		}
+		const len = mode === "usage" ? this.usageEntries().length : this.ctx.board.needsYouQueue().length;
+		if (len <= 0) return;
+		const cur = this.indexById.get(ev.action.id) ?? 0;
+		const next = (((cur + (ticks > 0 ? 1 : -1)) % len) + len) % len;
+		this.indexById.set(ev.action.id, next);
+		this.ctx.refresh();
+	}
+
+	override async onDialDown(ev: DialDownEvent): Promise<void> {
+		const mode = this.modeById.get(ev.action.id) ?? "projects";
+		const dialAction = ev.action as unknown as { showOk?: () => Promise<void>; showAlert?: () => Promise<void> };
+		if (mode === "projects") {
+			const active = this.ctx.board.activeThread();
+			try {
+				if (active) await this.ctx.client.openThread(active.id);
+				else await this.ctx.client.focusApp();
+			} catch {
+				await dialAction.showAlert?.();
+			}
+			return;
+		}
+		if (mode === "usage") {
+			const list = this.usageEntries();
+			const entry = list[(this.indexById.get(ev.action.id) ?? 0) % Math.max(1, list.length)];
+			if (!entry) return void dialAction.showAlert?.();
+			try {
+				await this.ctx.client.refreshProvider(entry.provider.instanceId);
+				await dialAction.showOk?.();
+			} catch {
+				await dialAction.showAlert?.();
+			} finally {
+				this.ctx.refresh();
+			}
+			return;
+		}
+		const q = this.ctx.board.needsYouQueue();
+		const item = q[(this.indexById.get(ev.action.id) ?? 0) % Math.max(1, q.length)];
+		if (!item) return void dialAction.showAlert?.();
+		try {
+			await this.ctx.board.selectProject(item.thread.projectId);
+			await this.ctx.client.openThread(item.thread.id);
+		} catch {
+			await dialAction.showAlert?.();
+		} finally {
+			this.ctx.refresh();
+		}
+	}
+
+	render(): void {
+		for (const a of this.actions as Iterable<{ id: string; setFeedback?: (f: JsonObject) => Promise<void> }>) {
+			if (!a.setFeedback) continue;
+			const image = dialStripImage(this.content(a.id));
+			if (this.last.get(a.id) === image) continue;
+			this.last.set(a.id, image);
+			void a.setFeedback({ canvas: image });
+		}
+	}
+
+	private usageEntries(): { provider: Provider; window: UsageWindow }[] {
+		const out: { provider: Provider; window: UsageWindow }[] = [];
+		for (const p of this.ctx.board.providers()) {
+			const ws = p.usageLimits?.windows ?? [];
+			const primary = pickWindow(p);
+			const ordered = primary ? [primary, ...ws.filter((w) => w.id !== primary.id)] : ws;
+			for (const w of ordered) out.push({ provider: p, window: w });
+		}
+		return out;
+	}
+
+	private content(id: string): Parameters<typeof dialStripImage>[0] {
+		const { board } = this.ctx;
+		const mode = this.modeById.get(id) ?? "projects";
+		if (!board.online) return { online: false, mode, title: "T3 offline", value: "Waiting…" };
+		if (mode === "projects") {
+			const cur = board.current();
+			if (!cur) return { online: true, mode: "Project", title: "No open threads", value: "Idle", accent: "#A2ACB9" };
+			const active = board.activeThread();
+			const phase = active ? board.phaseOf(active) : "idle";
+			const accent = phase === "approval" || phase === "input" ? "#F5A524" : phase === "working" ? "#3B82F6" : phase === "done" ? "#2BB673" : "#A2ACB9";
+			const todo = board.todo();
+			return {
+				online: true,
+				mode: "Project",
+				title: cur.project.title,
+				value: todo && todo.total ? `${todo.done}/${todo.total} steps` : active?.title ?? "Idle",
+				sub: cur.needsYou ? "Needs you" : phase,
+				accent,
+				pct: todo && todo.total ? Math.round((todo.done / todo.total) * 100) : undefined,
+				badge: board.othersNeedingYou() > 0 ? `+${board.othersNeedingYou()}` : undefined,
+			};
+		}
+		if (mode === "usage") {
+			const list = this.usageEntries();
+			if (list.length === 0) return { online: true, mode: "Usage", title: "No quotas", value: "n/a", accent: "#A2ACB9" };
+			const entry = list[(this.indexById.get(id) ?? 0) % list.length];
+			const rem = Math.round(100 - entry.window.usedPercent);
+			const accent = rem > 50 ? "#2BB673" : rem > 20 ? "#F5A524" : "#C8102E";
+			return {
+				online: true,
+				mode: "Usage",
+				title: entry.provider.displayName ?? entry.provider.instanceId,
+				value: `${rem}% · ${windowTagOf(entry.window)}`,
+				accent,
+				pct: rem,
+				badge: badgeOf(entry.provider, entry.window),
+			};
+		}
+		const q = board.needsYouQueue();
+		if (q.length === 0) return { online: true, mode: "Queue", title: "All clear", value: "0 waiting", sub: "Touch to switch mode", accent: "#2BB673" };
+		const idx = (this.indexById.get(id) ?? 0) % q.length;
+		const item = q[idx];
+		return {
+			online: true,
+			mode: "Queue",
+			title: item.thread.title,
+			value: KIND_LABEL[item.request.kind] ?? item.request.kind,
+			sub: `${idx + 1} of ${q.length} waiting`,
+			accent: "#F5A524",
+			badge: String(q.length),
+		};
 	}
 }
 
@@ -807,14 +1268,14 @@ function windowTagOf(w: UsageWindow): string {
 	return dur;
 }
 
-/** Distinguishes sibling accounts (Codex Pro/Plus, Codex 2, ClaudeAPI) and Antigravity buckets (GEM/3P). */
+/** Distinguishes sibling accounts (Codex Pro/Plus, Codex #1/2, ClaudeAPI) and Antigravity buckets (GEM/3P). */
 function badgeOf(p: Provider, w?: UsageWindow): string | undefined {
 	if (p.driver === "antigravity" && w) {
 		if (/gemini/i.test(w.id) || /gemini/i.test(w.label)) return "GEM";
 		if (/^3p\b/i.test(w.id) || /claude\s+and\s+gpt/i.test(w.label)) return "3P";
 	}
-	const name = p.displayName ?? "";
-	const digit = name.match(/\s(\d+)$/)?.[1];
+	const name = (p.displayName ?? "").replace(/[\uFE0F\u20E3]/g, "").trim();
+	const digit = name.match(/(?:\s|#)(\d+)$/)?.[1];
 	if (digit) return digit;
 	if (/\bplus\b/i.test(name) || /(?:^|[_-])plus$/i.test(p.instanceId)) return "PLUS";
 	if (/\bpro\b/i.test(name) || /(?:^|[_-])pro$/i.test(p.instanceId)) return "PRO";

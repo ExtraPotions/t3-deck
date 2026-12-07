@@ -84,6 +84,7 @@ export function usageKey(
 		| {
 				name: string;
 				driver: string;
+				iconUrl?: string;
 				badge?: string;
 				remaining?: number;
 				resetsAt?: string;
@@ -113,7 +114,7 @@ export function usageKey(
 	const dots = hasDots ? miniDotsRow(p.cycleIndex ?? 0, p.cycleCount!, 20) : "";
 	const center =
 		dots +
-		logoMark(p.driver, 72, hasDots ? 51 : 46, hasDots ? 40 : 44, p.badge) +
+		logoMark(p.driver, 72, hasDots ? 51 : 46, hasDots ? 40 : 44, p.badge, p.iconUrl) +
 		(r === undefined ? label(72, 99, "n/a", 24, C.muted, 700) : label(72, 101, `${Math.round(r)}%`, 28, C.text, 800)) +
 		(rawCaption ? label(72, 124, rawCaption, 14, captionFill, 600) : "");
 	if (p.refreshing) return svg(frame(C.bg) + tint(C.blue, 0.1) + borderSweep(p.tick ?? 0, C.blue) + center);
@@ -206,6 +207,72 @@ export function stopKey(working: boolean): string {
 	return svg(frame(C.bg) + tint(C.crimson) + ring(C.crimson) + glyph("stopSign", 72, 52, 56, C.crimson) + label(72, 110, "Stop", 19, C.text, 700));
 }
 
+/** Toggles for the active thread's interaction mode (Plan / Default) or runtime permission mode. */
+export function modeKey(kind: "interaction" | "runtime", value: string | undefined, subtitle?: string): string {
+	if (!value) {
+		const icon = kind === "interaction" ? "plan" : "shield";
+		return svg(frame(C.bg) + ring() + glyph(icon, 72, 54, 48, C.dim) + label(72, 110, kind === "interaction" ? "Mode" : "Access", 16, C.muted, 700));
+	}
+	if (kind === "interaction") {
+		const isPlan = value === "plan";
+		const color = isPlan ? "#8B5CF6" : C.muted;
+		return svg(
+			frame(C.bg) +
+				(isPlan ? tint("#8B5CF6", 0.16) : "") +
+				ring(isPlan ? "#8B5CF6" : undefined) +
+				glyph("plan", 72, 46, 48, isPlan ? "#A78BFA" : C.text) +
+				label(72, 99, isPlan ? "Plan" : "Default", 22, C.text, 800) +
+				(subtitle ? label(72, 123, ellipsis(subtitle, 15), 13.5, C.muted, 600) : ""),
+		);
+	}
+	const looks: Record<string, { label: string; color: string; tintOp: number }> = {
+		"approval-required": { label: "Ask", color: C.amber, tintOp: 0.14 },
+		"auto-accept-edits": { label: "Edits", color: C.blue, tintOp: 0.14 },
+		auto: { label: "Auto", color: C.green, tintOp: 0.14 },
+		"full-access": { label: "Full", color: C.crimson, tintOp: 0.18 },
+	};
+	const look = looks[value] ?? { label: ellipsis(value, 8), color: C.muted, tintOp: 0 };
+	return svg(
+		frame(C.bg) +
+			(look.tintOp ? tint(look.color, look.tintOp) : "") +
+			ring(look.color) +
+			glyph("shield", 72, 46, 48, look.color) +
+			label(72, 99, look.label, 22, C.text, 800) +
+			(subtitle ? label(72, 123, ellipsis(subtitle, 15), 13.5, C.muted, 600) : ""),
+	);
+}
+
+/** Thread triage key: short tap settles/reopens, long press snoozes/wakes. */
+export function triageKey(t: { settled: boolean; snoozed: boolean; title?: string } | undefined): string {
+	if (!t) return svg(frame(C.bg) + ring() + glyph("triage", 72, 54, 48, C.dim) + label(72, 110, "Triage", 16, C.muted, 700));
+	const color = t.snoozed ? C.amber : t.settled ? C.green : C.muted;
+	const word = t.snoozed ? "Snoozed" : t.settled ? "Settled" : "Settle";
+	return svg(
+		frame(C.bg) +
+			(t.snoozed || t.settled ? tint(color, 0.14) : "") +
+			ring(t.snoozed || t.settled ? color : undefined) +
+			glyph("triage", 72, 46, 48, t.snoozed || t.settled ? color : C.text) +
+			label(72, 99, word, 20, C.text, 800) +
+			(t.title ? label(72, 123, ellipsis(t.title, 15), 13.5, C.muted, 600) : ""),
+	);
+}
+
+/** Direct thread tile for multi-key decks (MK.2 / XL): shows live phase, title, and project. */
+export function threadKey(t: { title: string; project: string; phase: Phase; index: number; tick?: number } | undefined): string {
+	if (!t) return svg(frame(C.bg) + ring() + glyph("thread", 72, 54, 46, C.dim) + label(72, 110, "Empty", 15, C.muted, 600));
+	const look = phaseLook(t.phase);
+	const tick = t.tick ?? 0;
+	const waiting = t.phase === "approval" || t.phase === "input";
+	const working = t.phase === "working";
+	const active = waiting || working || t.phase === "error" || t.phase === "done";
+	const border = working ? borderSweep(tick, look.color) : ring(active ? look.color : undefined);
+	const wash = waiting ? tint(look.color, pulse(tick, 0.1, 0.22)) : working ? tint(look.color, pulse(tick, 0.05, 0.13)) : "";
+	const lines = wrap(t.title, 11).slice(0, 2);
+	const titleSvg = lines.map((l, i) => label(72, (lines.length === 1 ? 82 : 73) + i * 20, l, 17, C.text, 700)).join("");
+	const badge = `<rect x="18" y="18" width="24" height="22" rx="5" fill="${active ? look.color : C.track}"/>` + label(30, 34, String(t.index + 1), 13, active ? C.bgDeep : C.muted, 800);
+	return svg(frame(C.bg) + wash + border + badge + titleSvg + label(72, 123, ellipsis(t.project, 15), 13.5, C.muted, 600));
+}
+
 // ---------- pieces ----------
 
 function frame(fill: string): string {
@@ -235,9 +302,27 @@ function miniDotsRow(index: number, count: number, y: number): string {
 }
 
 /** Provider mark centred at (cx, cy). When a badge is given (PRO, PLUS, GEM, 3P, API), sets logo and readable word tag side by side. */
-function logoMark(driver: string, cx: number, cy: number, size: number, badge?: string): string {
+function logoMark(driver: string, cx: number, cy: number, size: number, badge?: string, iconUrl?: string): string {
 	const drawIcon = (icx: number, icy: number, isize: number): string => {
-		const key = ({ claudeAgent: "claude", cursor: "cursor", codex: "openai", antigravity: "antigravity" } as Record<string, string>)[driver];
+		const safeUrl = iconUrl && /^(?:https:\/\/|data:image\/)/i.test(iconUrl) ? iconUrl : undefined;
+		const key = ({
+			claudeAgent: "claude",
+			cursor: "cursor",
+			codex: "openai",
+			antigravity: "antigravity",
+			opencode: "opencode",
+			acpRegistry: "copilot",
+			kiro: "kiro",
+			grok: "grok",
+			muse: "muse",
+			pi: "pi",
+			fx: "fx",
+		} as Record<string, string>)[driver];
+		if (!key && safeUrl) {
+			const ox = icx - isize / 2;
+			const oy = icy - isize / 2;
+			return `<image href="${esc(safeUrl)}" x="${ox.toFixed(1)}" y="${oy.toFixed(1)}" width="${isize}" height="${isize}"/>`;
+		}
 		if (!key) return label(icx, icy + isize * 0.3, driver.slice(0, 2).toUpperCase(), isize * 0.8, C.text, 800);
 		const logo = LOGOS[key];
 		const [vx, vy, vw, vh] = logo.vb;
@@ -292,6 +377,14 @@ function glyph(name: string, cx: number, cy: number, size: number, color: string
 			return `<g ${t}><circle cx="12" cy="12" r="10" ${stroke}/><path d="M12 7v6" ${stroke}/><circle cx="12" cy="16.8" r="1.1" fill="${color}"/></g>`;
 		case "plug":
 			return `<g ${t}><path d="M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4" ${stroke}/></g>`;
+		case "plan":
+			return `<g ${t}><rect x="4" y="3" width="16" height="18" rx="3" fill="${color}" opacity="0.16"/><rect x="4" y="3" width="16" height="18" rx="3" ${line(1.9)}/><path d="M8 8h8M8 12h8M8 16h5" ${line(2)}/></g>`;
+		case "shield":
+			return `<g ${t}><path d="M12 3 5 6v5.5c0 4.6 3 8.1 7 9.5 4-1.4 7-4.9 7-9.5V6l-7-3Z" fill="${color}" opacity="0.18"/><path d="M12 3 5 6v5.5c0 4.6 3 8.1 7 9.5 4-1.4 7-4.9 7-9.5V6l-7-3Z" ${line(2)}/><path d="M9.2 12.2 11 14l4-4" ${line(2.2)}/></g>`;
+		case "triage":
+			return `<g ${t}><rect x="3" y="4" width="18" height="16" rx="3" fill="${color}" opacity="0.16"/><rect x="3" y="4" width="18" height="16" rx="3" ${line(1.9)}/><path d="M3 13h5l2 3h4l2-3h5" ${line(2)}/></g>`;
+		case "thread":
+			return `<g ${t}><rect x="3" y="4" width="18" height="15" rx="3" fill="${color}" opacity="0.16"/><rect x="3" y="4" width="18" height="15" rx="3" ${line(1.9)}/><path d="M7 9h10M7 13h6" ${line(2)}/></g>`;
 		default:
 			return "";
 	}
@@ -416,5 +509,44 @@ export function infobarImage(i: { online: boolean; tone: "alert" | "working" | "
 		label(199, 23, time, 14, C.text, 800) +
 		label(199, 39, day, 11.5, C.muted, 600);
 	const doc = `<svg xmlns="http://www.w3.org/2000/svg" width="232" height="50" viewBox="0 0 232 50" font-family="Segoe UI, Arial, sans-serif"><rect width="232" height="50" fill="${bg}"/>${body}${clock}</svg>`;
+	return `data:image/svg+xml;charset=utf8,${encodeURIComponent(doc)}`;
+}
+
+// ---------- Stream Deck+ Encoder strip (200×100) ----------
+
+export function dialStripImage(d: {
+	online: boolean;
+	mode: string;
+	title: string;
+	value: string;
+	sub?: string;
+	accent?: string;
+	pct?: number;
+	badge?: string;
+}): string {
+	const accent = !d.online ? C.dim : d.accent ?? C.blue;
+	const bg = d.online ? "#14181E" : "#10141A";
+	const left = (s: string, x: number, y: number, size: number, fill: string, weight = 600) => `<text x="${x}" y="${y}" font-size="${size}" font-weight="${weight}" fill="${fill}">${esc(s)}</text>`;
+	let body =
+		`<rect x="0" y="0" width="200" height="100" fill="${bg}"/>` +
+		`<rect x="4" y="6" width="4" height="88" rx="2" fill="${accent}"/>` +
+		`<rect x="14" y="8" width="66" height="19" rx="4" fill="${C.bgCard}" stroke="#2A313D" stroke-width="1"/>` +
+		label(47, 21, d.mode.toUpperCase(), 10.5, C.muted, 800);
+	if (d.badge) {
+		body += `<rect x="146" y="8" width="46" height="19" rx="4" fill="${C.crimson}"/>` + label(169, 21, ellipsis(d.badge, 5), 11, C.text, 800);
+	}
+	body +=
+		left(ellipsis(d.online ? d.title : "T3 offline", 16), 14, 48, 16, C.text, 700) +
+		left(ellipsis(d.online ? d.value : "Waiting…", 18), 14, 70, 18, d.online ? accent : C.muted, 800);
+	if (d.online && d.pct !== undefined) {
+		const frac = Math.max(0, Math.min(1, d.pct / 100));
+		const barW = 176;
+		body +=
+			`<rect x="14" y="81" width="${barW}" height="9" rx="3" fill="${C.track}"/>` +
+			(frac > 0 ? `<rect x="14" y="81" width="${Math.max(6, barW * frac).toFixed(1)}" height="9" rx="3" fill="${accent}"/>` : "");
+	} else if (d.online && d.sub) {
+		body += left(ellipsis(d.sub, 24), 14, 90, 12, C.muted, 600);
+	}
+	const doc = `<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100" viewBox="0 0 200 100" font-family="Segoe UI, Arial, sans-serif">${body}</svg>`;
 	return `data:image/svg+xml;charset=utf8,${encodeURIComponent(doc)}`;
 }

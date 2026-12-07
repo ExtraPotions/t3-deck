@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8" />
+	<title>Project</title>
+	<style>
+		:root {
+			color-scheme: dark;
+		}
+		body {
+			margin: 0;
+			padding: 12px 10px;
+			background: #2d2d2d;
+			color: #d8d8d8;
+			font: 9pt "Segoe UI", Arial, sans-serif;
+		}
+		.row {
+			display: flex;
+			align-items: center;
+			gap: 10px;
+		}
+		label {
+			flex: 0 0 90px;
+			color: #969696;
+			text-align: right;
+		}
+		select {
+			flex: 1;
+			min-width: 0;
+			height: 26px;
+			padding: 0 6px;
+			border: 1px solid #4a4a4a;
+			border-radius: 4px;
+			background: #3d3d3d;
+			color: #d8d8d8;
+			font: inherit;
+		}
+		select:focus {
+			outline: none;
+			border-color: #6a6a6a;
+		}
+	</style>
+</head>
+<body>
+	<div class="row">
+		<label for="project">Project</label>
+		<select id="project">
+			<option value="">Active project</option>
+		</select>
+	</div>
+
+	<script>
+		let socket;
+		let uuid;
+		let actionUUID;
+		let settings = {};
+		let lastProjects = [];
+		const select = document.getElementById("project");
+
+		function send(message) {
+			if (socket && socket.readyState === 1) socket.send(JSON.stringify(message));
+		}
+
+		function fill(projects) {
+			const saved = typeof settings.project === "string" ? settings.project : "";
+			const options = [{ value: "", label: "Active project" }, ...projects];
+			let selected = "";
+			if (saved) {
+				const match = projects.find((p) => p.value === saved);
+				if (match) selected = match.value;
+				else {
+					options.push({ value: saved, label: saved });
+					selected = saved;
+				}
+			}
+			select.replaceChildren(
+				...options.map((o) => {
+					const opt = document.createElement("option");
+					opt.value = o.value;
+					opt.textContent = o.label;
+					return opt;
+				}),
+			);
+			select.value = selected;
+		}
+
+		select.addEventListener("change", () => {
+			settings = { ...settings, project: select.value };
+			send({ event: "setSettings", context: uuid, payload: settings });
+		});
+
+		window.connectElgatoStreamDeckSocket = function (port, propertyInspectorUUID, registerEvent, info, actionInfo) {
+			uuid = propertyInspectorUUID;
+			try {
+				const action = JSON.parse(actionInfo);
+				actionUUID = action.action;
+				settings = (action.payload && action.payload.settings) || {};
+			} catch {
+				settings = {};
+			}
+			fill([]);
+			socket = new WebSocket("ws://127.0.0.1:" + port);
+			socket.onopen = () => {
+				send({ event: registerEvent, uuid });
+				send({ event: "sendToPlugin", action: actionUUID, context: uuid, payload: { event: "getProjects" } });
+			};
+			socket.onmessage = (e) => {
+				let msg;
+				try {
+					msg = JSON.parse(e.data);
+				} catch {
+					return;
+				}
+				if (msg.event === "sendToPropertyInspector" && msg.payload && msg.payload.event === "projects") {
+					lastProjects = msg.payload.projects || [];
+					fill(lastProjects);
+				} else if (msg.event === "didReceiveSettings" && msg.payload) {
+					settings = msg.payload.settings || {};
+					fill(lastProjects);
+				}
+			};
+		};
+	</script>
+</body>
+</html>

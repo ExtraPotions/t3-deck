@@ -10,6 +10,9 @@ import path from "node:path";
 
 export type PendingRequest = { id: string; kind: string; createdAt: string; blocking?: boolean; userOnly?: boolean };
 
+export type RuntimeMode = "approval-required" | "auto-accept-edits" | "auto" | "full-access";
+export type InteractionMode = "default" | "plan";
+
 export type ThreadShell = {
 	id: string;
 	projectId: string;
@@ -19,6 +22,11 @@ export type ThreadShell = {
 	/** The run currently executing on this thread, if any. The Stop key interrupts it. */
 	activeRunId?: string | null;
 	pendingRuntimeRequest: PendingRequest | null;
+	runtimeMode?: RuntimeMode;
+	interactionMode?: InteractionMode;
+	providerInstanceId?: string;
+	modelSelection?: { instanceId?: string; model?: string };
+	pinnedAt?: string | null;
 	lineage: { relationshipToParent: string | null; parentThreadId?: string | null; rootThreadId?: string | null; sideChat?: boolean };
 	archivedAt: string | null;
 	deletedAt?: string | null;
@@ -44,6 +52,7 @@ export type Provider = {
 	instanceId: string;
 	driver: string;
 	displayName?: string;
+	iconUrl?: string;
 	enabled: boolean;
 	auth: { status: string; type?: string; label?: string; email?: string; workspaceId?: string };
 	usageLimits?: { windows: UsageWindow[]; unavailable?: { reason: string }; checkedAt?: string };
@@ -66,7 +75,7 @@ type TokenStore = { load(): Promise<string | undefined>; save(token: string): Pr
 type Pending = { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: NodeJS.Timeout };
 
 const ORCHESTRATION_PROTOCOL = "2";
-const T3_CLI = process.env.T3_CLI || path.join(os.homedir(), ".t3", "bin", "t3.cmd");
+const T3_CLI = process.env.T3_CLI || path.join(os.homedir(), ".t3", "bin", process.platform === "win32" ? "t3.cmd" : "t3");
 const DEFAULT_SERVER_URL = "http://127.0.0.1:3773";
 
 /** Resolves T3 Code's local HTTP origin: explicit override, saved preference, live server-runtime.json port, or 3773. */
@@ -93,6 +102,7 @@ export class T3Client extends EventEmitter {
 	readonly threads = new Map<string, ThreadShell>();
 	readonly projects = new Map<string, ProjectShell>();
 	readonly providers = new Map<string, Provider>();
+	readonly usageSources = new Map<string, Provider>();
 	providerOrder: string[] = [];
 	/** Todo plans of the one thread the deck is following. */
 	followedThreadId: string | undefined;
@@ -158,12 +168,40 @@ export class T3Client extends EventEmitter {
 
 	/** Asks T3 Code to probe live usage quotas for one provider instance (or all when omitted). */
 	async refreshProvider(instanceId?: string): Promise<void> {
-		const res = (await this.call("server.refreshProviders", instanceId ? { instanceId } : {}, 25_000)) as { providers?: Provider[] } | null;
+		const isHub = !!instanceId && this.usageSources.has(instanceId);
+		const res = (await this.call("server.refreshProviders", instanceId && !isHub ? { instanceId } : {}, 25_000)) as { providers?: Provider[] } | null;
 		if (Array.isArray(res?.providers) && res.providers.length > 0) {
-			if (instanceId) this.mergeProviders(res.providers);
+			if (instanceId && !isHub) this.mergeProviders(res.providers);
 			else this.replaceProviders(res.providers);
 			this.emitChange();
 		}
+	}
+
+	/** Escalates an unresponsive turn to T3 Code's force-stop endpoint. */
+	forceStopThread(threadId: string, runId?: string): Promise<unknown> {
+		return this.call("orchestration.forceStopThread", runId ? { threadId, runId } : { threadId });
+	}
+
+	/** Switches a thread between Default and Plan interaction modes. */
+	setInteractionMode(threadId: string, interactionMode: InteractionMode): Promise<unknown> {
+		return this.dispatch({ type: "thread.interaction-mode.set", threadId, interactionMode });
+	}
+
+	/** Switches a thread's runtime permission mode. */
+	setRuntimeMode(threadId: string, runtimeMode: RuntimeMode): Promise<unknown> {
+		return this.dispatch({ type: "thread.runtime-mode.set", threadId, runtimeMode });
+	}
+
+	/** Marks a thread settled or reopens it. */
+	settleThread(threadId: string, settled: boolean): Promise<unknown> {
+		return settled ? this.dispatch({ type: "thread.settle", threadId }) : this.dispatch({ type: "thread.unsettle", threadId, reason: "user" });
+	}
+
+	/** Snoozes a thread for `minutes` (or unsnoozes when `minutes <= 0`). */
+	snoozeThread(threadId: string, minutes: number): Promise<unknown> {
+		if (minutes <= 0) return this.dispatch({ type: "thread.unsnooze", threadId, reason: "user" });
+		const snoozedUntil = new Date(Date.now() + minutes * 60_000).toISOString();
+		return this.dispatch({ type: "thread.snooze", threadId, snoozedUntil });
 	}
 
 	/** Desktop thread links navigate existing threads; `t3 app` creates a draft instead. */
@@ -217,6 +255,15 @@ export class T3Client extends EventEmitter {
 		delete env.ELECTRON_RUN_AS_NODE;
 		delete env.T3CODE_DESKTOP_CLI_LAUNCHER;
 		const run = async () => {
+			if (process.platform === "darwin") {
+				const openArgs = args.length > 0 ? args : ["-a", "T3 Code"];
+				return new Promise<void>((resolve, reject) => {
+					execFile("open", openArgs, { timeout: 20_000, env }, (err) => {
+						if (err) reject(new Error(errorMessage));
+						else resolve();
+					});
+				});
+			}
 			const executable = await this.discoverDesktopExe();
 			return new Promise<void>((resolve, reject) => {
 				execFile(
@@ -344,9 +391,11 @@ export class T3Client extends EventEmitter {
 
 	/** Asks the local T3 CLI for a bearer session limited to reading and operating threads. */
 	private issueToken(): Promise<string> {
-		const args = ["/d", "/c", T3_CLI, "auth", "session", "issue", "--scope", "orchestration:read", "--scope", "orchestration:operate", "--ttl", "90d", "--label", "Stream Deck (T3 Deck)", "--token-only"];
+		const cliArgs = ["auth", "session", "issue", "--scope", "orchestration:read", "--scope", "orchestration:operate", "--ttl", "90d", "--label", "Stream Deck (T3 Deck)", "--token-only"];
+		const cmd = process.platform === "win32" ? "cmd.exe" : T3_CLI;
+		const args = process.platform === "win32" ? ["/d", "/c", T3_CLI, ...cliArgs] : cliArgs;
 		return new Promise((resolve, reject) => {
-			execFile("cmd.exe", args, { windowsHide: true, timeout: 60_000 }, async (err, stdout) => {
+			execFile(cmd, args, { windowsHide: true, timeout: 60_000 }, async (err, stdout) => {
 				const token = stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).pop();
 				if (err || !token) return reject(new Error("could not issue a T3 token with the t3 CLI"));
 				try {
@@ -478,10 +527,19 @@ export class T3Client extends EventEmitter {
 	private applyConfig(item: any): void {
 		if (item.type === "snapshot") {
 			this.environmentId = item.config?.environment?.environmentId;
+			if (Array.isArray(item.config?.usageLimitSources)) this.replaceUsageSources(item.config.usageLimitSources);
 			const list: Provider[] | undefined = item.config?.providers;
 			if (!Array.isArray(list)) return;
 			this.replaceProviders(list);
 			this.emitChange();
+			return;
+		}
+		if (item.type === "usageLimitSourcesUpdated") {
+			const sources = item.payload?.usageLimitSources ?? item.payload?.sources;
+			if (Array.isArray(sources)) {
+				this.replaceUsageSources(sources);
+				this.emitChange();
+			}
 			return;
 		}
 		if (item.type === "providerStatuses") {
@@ -496,6 +554,27 @@ export class T3Client extends EventEmitter {
 			if (!Array.isArray(list) || list.length === 0) return;
 			this.mergeProviders(list);
 			this.emitChange();
+		}
+	}
+
+	private replaceUsageSources(sources: any[]): void {
+		this.usageSources.clear();
+		for (const source of sources) {
+			if (!source || typeof source.id !== "string") continue;
+			const accounts: any[] = Array.isArray(source.accounts) ? source.accounts : [];
+			for (const acc of accounts) {
+				if (!acc || typeof acc.id !== "string") continue;
+				const instanceId = `hub:${source.id}:${acc.id}`;
+				const labelParts = [source.label, acc.label || acc.email || acc.id].filter((v) => typeof v === "string" && v.trim());
+				this.usageSources.set(instanceId, {
+					instanceId,
+					driver: typeof acc.driver === "string" ? acc.driver : "hub",
+					displayName: labelParts.join(" · ") || instanceId,
+					enabled: true,
+					auth: { status: "authenticated", type: acc.plan, label: source.label, email: acc.email },
+					usageLimits: acc.usageLimits,
+				});
+			}
 		}
 	}
 

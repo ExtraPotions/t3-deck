@@ -62,6 +62,35 @@ function Glyph($g, $kind, $s, $color) {
       }
       'update' { $g.DrawLine($pen, $s*0.5, $s*0.18, $s*0.5, $s*0.62); $g.DrawLines($pen, [System.Drawing.PointF[]]@((New-Object System.Drawing.PointF ($s*0.32), ($s*0.46)), (New-Object System.Drawing.PointF ($s*0.5), ($s*0.64)), (New-Object System.Drawing.PointF ($s*0.68), ($s*0.46)))); $g.DrawLine($pen, $s*0.2, $s*0.8, $s*0.8, $s*0.8) }
       'plan' { $g.DrawRectangle($pen, $s*0.14, $s*0.26, $s*0.72, $s*0.48); $g.DrawLine($pen, $s*0.14, $s*0.4, $s*0.86, $s*0.4) }
+      'interactionmode' {
+        $g.DrawRectangle($pen, $s*0.22, $s*0.16, $s*0.56, $s*0.68)
+        $g.DrawLine($pen, $s*0.34, $s*0.36, $s*0.66, $s*0.36)
+        $g.DrawLine($pen, $s*0.34, $s*0.52, $s*0.66, $s*0.52)
+        $g.DrawLine($pen, $s*0.34, $s*0.68, $s*0.54, $s*0.68)
+      }
+      'runtimemode' {
+        $pts = [System.Drawing.PointF[]]@(
+          (New-Object System.Drawing.PointF ($s*0.50), ($s*0.16)),
+          (New-Object System.Drawing.PointF ($s*0.80), ($s*0.28)),
+          (New-Object System.Drawing.PointF ($s*0.76), ($s*0.62)),
+          (New-Object System.Drawing.PointF ($s*0.50), ($s*0.84)),
+          (New-Object System.Drawing.PointF ($s*0.24), ($s*0.62)),
+          (New-Object System.Drawing.PointF ($s*0.20), ($s*0.28))
+        )
+        $g.DrawPolygon($pen, $pts)
+      }
+      'triage' {
+        $g.DrawRectangle($pen, $s*0.16, $s*0.22, $s*0.68, $s*0.56)
+        $g.DrawLine($pen, $s*0.16, $s*0.54, $s*0.36, $s*0.54)
+        $g.DrawLine($pen, $s*0.36, $s*0.54, $s*0.44, $s*0.66)
+        $g.DrawLine($pen, $s*0.44, $s*0.66, $s*0.56, $s*0.66)
+        $g.DrawLine($pen, $s*0.56, $s*0.66, $s*0.64, $s*0.54)
+        $g.DrawLine($pen, $s*0.64, $s*0.54, $s*0.84, $s*0.54)
+      }
+      'dial' {
+        $g.DrawEllipse($pen, $s*0.20, $s*0.20, $s*0.60, $s*0.60)
+        $g.DrawLine($pen, $s*0.50, $s*0.50, $s*0.68, $s*0.34)
+      }
       'logo' { $f = New-Object System.Drawing.Font 'Segoe UI', ($s * 0.36), ([System.Drawing.FontStyle]::Bold), ([System.Drawing.GraphicsUnit]::Pixel)
                $sf = New-Object System.Drawing.StringFormat; $sf.Alignment = 'Center'; $sf.LineAlignment = 'Center'
                $g.DrawString('T3', $f, $brush, (New-Object System.Drawing.RectangleF 0, 0, $s, $s), $sf); $f.Dispose(); $sf.Dispose() }
@@ -117,7 +146,7 @@ function MakeFocus() {
   }
 }
 
-foreach ($k in 'project','projectcurrent','projectprev','progress','needsyou','approve','deny','stop','usage','ask','update','plan','infobar') {
+foreach ($k in 'project','projectcurrent','projectprev','progress','needsyou','approve','deny','stop','usage','ask','update','plan','infobar','interactionmode','runtimemode','triage','thread','dial') {
   Make $k 20 $k $null '#FFFFFF'
   Make "$k@2x" 40 $k $null '#FFFFFF'
   Make "$k-key" 72 $k '#1A1E24' '#C8102E'

@@ -305,3 +305,80 @@ test("discoverServerUrl follows env -> pref -> server-runtime.json -> default an
 		fs.rmSync(dir, { recursive: true, force: true });
 	}
 });
+
+test("T3Client merges hub usageLimitSources, dispatches mode/triage/forceStop commands, and Board.activeThreads sorts by urgency", async () => {
+	const { T3Client } = loadSource("t3client");
+	const { Board } = loadSource("board");
+	const c = new T3Client("http://127.0.0.1:3773", {}, () => {});
+	c.emitChange = () => {};
+	const dispatched = [];
+	const rpcCalls = [];
+	c.dispatch = async (cmd) => dispatched.push(cmd);
+	c.call = async (tag, payload) => {
+		rpcCalls.push({ tag, payload });
+		return {};
+	};
+
+	c.applyConfig({
+		type: "snapshot",
+		config: {
+			providers: [{ instanceId: "codex", driver: "codex", displayName: "Codex #️⃣1️⃣", enabled: true, auth: { status: "authenticated" } }],
+			usageLimitSources: [
+				{
+					id: "hub-1",
+					label: "Team Hub",
+					accounts: [{ id: "acc-1", driver: "claudeAgent", label: "Work", plan: "Max", usageLimits: { windows: [{ id: "w", kind: "weekly", label: "Weekly", usedPercent: 25 }] } }],
+				},
+			],
+		},
+	});
+
+	const board = new Board(c, () => {});
+	assert.deepEqual(
+		structuredClone(board.providers().map((p) => p.instanceId)),
+		["hub:hub-1:acc-1", "codex"],
+	);
+
+	// usageLimitSourcesUpdated replaces hub sources without wiping regular providers.
+	c.applyConfig({
+		type: "usageLimitSourcesUpdated",
+		payload: { usageLimitSources: [] },
+	});
+	assert.deepEqual(
+		structuredClone(board.providers().map((p) => p.instanceId)),
+		["codex"],
+	);
+
+	// New RPC methods send exact verified schemas.
+	await c.forceStopThread("t1", "r1");
+	await c.setInteractionMode("t1", "plan");
+	await c.setRuntimeMode("t1", "auto");
+	await c.settleThread("t1", true);
+	await c.settleThread("t1", false);
+	await c.snoozeThread("t1", 60);
+	await c.snoozeThread("t1", 0);
+
+	assert.deepEqual(structuredClone(rpcCalls), [{ tag: "orchestration.forceStopThread", payload: { threadId: "t1", runId: "r1" } }]);
+	assert.equal(dispatched[0].type, "thread.interaction-mode.set");
+	assert.equal(dispatched[0].interactionMode, "plan");
+	assert.equal(dispatched[1].type, "thread.runtime-mode.set");
+	assert.equal(dispatched[1].runtimeMode, "auto");
+	assert.equal(dispatched[2].type, "thread.settle");
+	assert.equal(dispatched[3].type, "thread.unsettle");
+	assert.equal(dispatched[3].reason, "user");
+	assert.equal(dispatched[4].type, "thread.snooze");
+	assert.ok(Date.parse(dispatched[4].snoozedUntil) > Date.now());
+	assert.equal(dispatched[5].type, "thread.unsnooze");
+	assert.equal(dispatched[5].reason, "user");
+
+	// Board.activeThreads orders waiting -> working -> newest idle across projects.
+	c.projects.set("p1", { id: "p1", title: "Alpha", workspaceRoot: "E:\\A", archivedAt: null });
+	c.projects.set("p2", { id: "p2", title: "Beta", workspaceRoot: "E:\\B", archivedAt: null });
+	c.threads.set("t-idle", { id: "t-idle", projectId: "p1", title: "Idle", status: "completed", activityRunStatus: null, pendingRuntimeRequest: null, updatedAt: "2026-12-06T03:00:00Z", archivedAt: null, settledOverride: null, snoozedUntil: null, lineage: { relationshipToParent: null } });
+	c.threads.set("t-work", { id: "t-work", projectId: "p1", title: "Work", status: "running", activityRunStatus: "running", pendingRuntimeRequest: null, updatedAt: "2026-12-06T01:00:00Z", archivedAt: null, settledOverride: null, snoozedUntil: null, lineage: { relationshipToParent: null } });
+	c.threads.set("t-wait", { id: "t-wait", projectId: "p2", title: "Wait", status: "running", activityRunStatus: "running", pendingRuntimeRequest: { id: "req1", kind: "command", createdAt: "2026-12-06T02:00:00Z" }, updatedAt: "2026-12-06T02:00:00Z", archivedAt: null, settledOverride: null, snoozedUntil: null, lineage: { relationshipToParent: null } });
+	assert.deepEqual(
+		structuredClone(board.activeThreads().map((x) => x.thread.id)),
+		["t-wait", "t-work", "t-idle"],
+	);
+});

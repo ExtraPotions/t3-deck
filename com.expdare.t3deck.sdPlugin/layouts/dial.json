@@ -1,0 +1,5 @@
+{
+	"id": "t3deck-dial",
+	"controller": "Encoder",
+	"items": [{ "key": "canvas", "type": "pixmap", "rect": [0, 0, 200, 100] }]
+}
