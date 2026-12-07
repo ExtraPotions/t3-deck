@@ -19,6 +19,9 @@
 			align-items: center;
 			gap: 10px;
 		}
+		.row + .row {
+			margin-top: 8px;
+		}
 		label {
 			flex: 0 0 90px;
 			color: #969696;
@@ -48,6 +51,12 @@
 			<option value="">By position</option>
 		</select>
 	</div>
+	<div class="row">
+		<label for="window">Bucket</label>
+		<select id="window">
+			<option value="">Auto</option>
+		</select>
+	</div>
 
 	<script>
 		// Stream Deck property inspector protocol: the app calls connectElgatoStreamDeckSocket once the page loads.
@@ -57,12 +66,43 @@
 		let settings = {};
 		let lastProviders = [];
 		const select = document.getElementById("provider");
+		const windowSelect = document.getElementById("window");
 
 		function send(message) {
 			if (socket && socket.readyState === 1) socket.send(JSON.stringify(message));
 		}
 
-		/** Fills the dropdown and selects the saved provider. A saved driver name (e.g. "cursor") selects that driver's provider. */
+		function setOptions(el, options, selected) {
+			el.replaceChildren(
+				...options.map((o) => {
+					const opt = document.createElement("option");
+					opt.value = o.value;
+					opt.textContent = o.label;
+					return opt;
+				}),
+			);
+			el.value = selected;
+		}
+
+		function fillWindows(providers, selectedProvider) {
+			if (!windowSelect) return;
+			const saved = typeof settings.window === "string" ? settings.window : "";
+			const provider = selectedProvider ? providers.find((p) => p.value === selectedProvider) : undefined;
+			const windows = (provider && Array.isArray(provider.windows) ? provider.windows : []);
+			const options = [{ value: "", label: "Auto" }, ...windows];
+			let selected = "";
+			if (saved) {
+				const match = windows.find((w) => w.value === saved);
+				if (match) selected = match.value;
+				else {
+					options.push({ value: saved, label: saved.replace(/^group:/, "") });
+					selected = saved;
+				}
+			}
+			setOptions(windowSelect, options, selected);
+		}
+
+		/** Fills the provider and bucket dropdowns. Exact instance id matches first, then legacy driver name. */
 		function fill(providers) {
 			const saved = typeof settings.provider === "string" ? settings.provider : "";
 			const options = [{ value: "", label: "By position" }, ...providers];
@@ -76,21 +116,22 @@
 					selected = saved;
 				}
 			}
-			select.replaceChildren(
-				...options.map((o) => {
-					const el = document.createElement("option");
-					el.value = o.value;
-					el.textContent = o.label;
-					return el;
-				}),
-			);
-			select.value = selected;
+			setOptions(select, options, selected);
+			fillWindows(providers, selected);
 		}
 
 		select.addEventListener("change", () => {
-			settings = { ...settings, provider: select.value };
+			settings = { ...settings, provider: select.value, window: "" };
+			fillWindows(lastProviders, select.value);
 			send({ event: "setSettings", context: uuid, payload: settings });
 		});
+
+		if (windowSelect) {
+			windowSelect.addEventListener("change", () => {
+				settings = { ...settings, window: windowSelect.value };
+				send({ event: "setSettings", context: uuid, payload: settings });
+			});
+		}
 
 		window.connectElgatoStreamDeckSocket = function (port, propertyInspectorUUID, registerEvent, info, actionInfo) {
 			uuid = propertyInspectorUUID;

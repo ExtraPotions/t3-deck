@@ -4,6 +4,7 @@ import streamDeck, {
 	type DidReceiveSettingsEvent,
 	type KeyAction as SdKeyAction,
 	KeyDownEvent,
+	KeyUpEvent,
 	type SendToPluginEvent,
 	SingletonAction,
 	WillAppearEvent,
@@ -16,7 +17,7 @@ import type { Provider, T3Client, UsageWindow } from "./t3client";
 import type { Preferences } from "./preferences";
 
 type KeyAction = SdKeyAction<JsonObject>;
-export type Ctx = { client: T3Client; board: Board; refresh: () => void; preferences?: Preferences };
+export type Ctx = { client: T3Client; board: Board; refresh: () => void; preferences?: Preferences; tick?: () => number; holdMs?: number };
 
 /** Skips setImage calls whose picture has not changed. */
 class ImageCache {
@@ -113,7 +114,7 @@ export class ProgressAction extends SlotAction {
 	protected draw(): string {
 		const { board } = this.ctx;
 		const active = board.activeThread();
-		return progressKey(board.todo(), active ? board.phaseOf(active) : undefined);
+		return progressKey(board.todo(), active ? board.phaseOf(active) : undefined, this.ctx.tick?.() ?? 0);
 	}
 
 	override async onKeyDown(ev: KeyDownEvent): Promise<void> {
@@ -190,7 +191,7 @@ abstract class RespondAction extends SlotAction {
 		if (w && !guard.answered.has(w.request.id)) {
 			markShown(w.request.id);
 			this.shown.set(a.id, w.request.id);
-			return answerKey(this.decision, { kind: KIND_LABEL[w.request.kind] ?? w.request.kind, title: w.thread.title }, true);
+			return answerKey(this.decision, { kind: KIND_LABEL[w.request.kind] ?? w.request.kind, title: w.thread.title }, true, this.ctx.tick?.() ?? 0);
 		}
 		this.shown.delete(a.id);
 		return answerKey(this.decision, undefined, true);
@@ -212,7 +213,7 @@ export class NeedsYouAction extends SlotAction {
 	private lastOpenedRequestId: string | undefined;
 
 	protected draw(): string {
-		return needsYouKey(this.queue().length);
+		return needsYouKey(this.queue().length, this.ctx.tick?.() ?? 0);
 	}
 
 	override async onKeyDown(ev: KeyDownEvent): Promise<void> {
@@ -250,69 +251,210 @@ export class DenyAction extends RespondAction {
 	protected readonly decision = "decline" as const;
 }
 
+const LONG_PRESS_MS = 600;
+const STALE_QUOTA_MS = 15 * 60 * 1000;
+
 @action({ UUID: "com.expdare.t3deck.usage" })
 export class UsageAction extends SlotAction {
 	/** Keys whose settings pin a provider ({ "provider": "cursor" }), by action id. */
 	private pinned = new Map<string, string>();
-	/** Cycled usage window id per key, allowing presses to inspect each window. */
-	private selectedWindow = new Map<string, string>();
+	/** Pinned or cycled usage window/group id per key, persisted across page flips and restarts. */
+	private pinnedWindow = new Map<string, string>();
+	/** Last known Stream Deck settings per key, so key presses preserve provider when saving window. */
+	private actionSettings = new Map<string, JsonObject>();
+	private holdTimers = new Map<string, NodeJS.Timeout>();
+	private holdFired = new Set<string>();
+	private refreshing = new Set<string>();
+
+	isAnimating(): boolean {
+		return this.refreshing.size > 0;
+	}
 
 	override onWillAppear(ev: WillAppearEvent): void {
+		const incoming: JsonObject = { ...(ev.payload.settings ?? {}) };
+		this.actionSettings.set(ev.action.id, incoming);
 		this.remember(ev.action.id, ev.payload.settings);
-		const saved = this.ctx.preferences?.provider(ev.action.id);
-		if (typeof ev.payload.settings?.provider !== "string" && saved !== undefined) {
-			void ev.action.setSettings({ ...ev.payload.settings, provider: saved }).catch(() => streamDeck.logger.warn("Could not restore provider key settings"));
+		const savedProvider = this.ctx.preferences?.provider?.(ev.action.id);
+		const savedWindow = this.ctx.preferences?.window?.(ev.action.id);
+		const restored: JsonObject = { ...incoming };
+		let needsRestore = false;
+		if (typeof incoming.provider !== "string" && savedProvider !== undefined) {
+			restored.provider = savedProvider;
+			needsRestore = true;
+		}
+		if (typeof incoming.window !== "string" && savedWindow !== undefined) {
+			restored.window = savedWindow;
+			needsRestore = true;
+		}
+		if (needsRestore) {
+			this.actionSettings.set(ev.action.id, restored);
+			void ev.action.setSettings(restored).catch(() => streamDeck.logger.warn("Could not restore provider key settings"));
 		}
 		super.onWillAppear(ev);
 	}
 
 	override onWillDisappear(ev: WillDisappearEvent): void {
+		const timer = this.holdTimers.get(ev.action.id);
+		if (timer) clearTimeout(timer);
+		this.holdTimers.delete(ev.action.id);
+		this.holdFired.delete(ev.action.id);
+		this.refreshing.delete(ev.action.id);
 		this.pinned.delete(ev.action.id);
-		this.selectedWindow.delete(ev.action.id);
+		this.pinnedWindow.delete(ev.action.id);
+		this.actionSettings.delete(ev.action.id);
 		super.onWillDisappear(ev);
 	}
 
 	override onDidReceiveSettings(ev: DidReceiveSettingsEvent): void {
 		const prev = this.pinned.get(ev.action.id);
+		this.actionSettings.set(ev.action.id, { ...(ev.payload.settings ?? {}) });
 		this.remember(ev.action.id, ev.payload.settings);
-		if (this.pinned.get(ev.action.id) !== prev) this.selectedWindow.delete(ev.action.id);
+		if (this.pinned.get(ev.action.id) !== prev && typeof ev.payload.settings?.window !== "string") {
+			this.pinnedWindow.delete(ev.action.id);
+		}
 		this.ctx.refresh();
 	}
 
-	/** The settings panel (ui/usage.html) asks for the providers it can offer in its dropdown. */
+	/** The settings panel (ui/usage.html) asks for the providers and buckets it can offer in its dropdowns. */
 	override onSendToPlugin(ev: SendToPluginEvent<JsonValue, JsonObject>): void {
 		const msg = ev.payload as { event?: string } | null;
 		if (msg?.event !== "getProviders") return;
-		const providers = this.ctx.board.providers().map((p) => ({ value: p.instanceId, driver: p.driver, label: p.displayName ?? p.instanceId }));
+		const providers = this.ctx.board.providers().map((p) => ({
+			value: p.instanceId,
+			driver: p.driver,
+			label: p.displayName ?? p.instanceId,
+			windows: windowOptionsFor(p),
+		}));
 		void streamDeck.ui.sendToPropertyInspector({ event: "providers", providers });
 	}
 
 	override onKeyDown(ev: KeyDownEvent): void {
-		const p = this.resolveProvider(ev.action as unknown as KeyAction);
-		const ws = p?.usageLimits?.windows ?? [];
-		if (ws.length <= 1) return;
-		const cur = this.activeWindow(ev.action.id, p!);
-		const idx = cur ? ws.findIndex((w) => w.id === cur.id) : -1;
-		const next = ws[(idx + 1) % ws.length];
-		this.selectedWindow.set(ev.action.id, next.id);
+		const id = ev.action.id;
+		const existing = this.holdTimers.get(id);
+		if (existing) clearTimeout(existing);
+		this.holdFired.delete(id);
+		const key = ev.action as unknown as KeyAction;
+		const timer = setTimeout(() => {
+			this.holdTimers.delete(id);
+			this.holdFired.add(id);
+			void this.refreshQuota(key);
+		}, this.ctx.holdMs ?? LONG_PRESS_MS);
+		timer.unref?.();
+		this.holdTimers.set(id, timer);
+	}
+
+	override onKeyUp(ev: KeyUpEvent): void {
+		const id = ev.action.id;
+		const timer = this.holdTimers.get(id);
+		if (timer) {
+			clearTimeout(timer);
+			this.holdTimers.delete(id);
+		}
+		if (this.holdFired.delete(id)) return;
+		this.cycleBucket(ev.action as unknown as KeyAction);
+	}
+
+	private cycleBucket(key: KeyAction): void {
+		const p = this.resolveProvider(key);
+		if (!p) return;
+		const entries = this.cycleEntriesFor(key, p);
+		if (entries.length <= 1) return;
+		const cur = this.activeWindow(key.id, p);
+		const idx = cur ? entries.findIndex((e) => e.provider.instanceId === p.instanceId && e.window.id === cur.id) : -1;
+		const next = entries[(idx + 1) % entries.length];
+		if (next.provider.instanceId !== p.instanceId) {
+			this.pinned.set(key.id, next.provider.instanceId);
+			void this.ctx.preferences?.selectProvider?.(key.id, next.provider.instanceId).catch(() => streamDeck.logger.warn("Could not save provider choice"));
+		}
+		this.pinnedWindow.set(key.id, next.window.id);
+		void this.ctx.preferences?.selectWindow?.(key.id, next.window.id).catch(() => streamDeck.logger.warn("Could not save usage bucket choice"));
+		const prevSettings = this.actionSettings.get(key.id) ?? {};
+		const pin = this.pinned.get(key.id);
+		const nextSettings: JsonObject = { ...prevSettings, ...(pin !== undefined ? { provider: pin } : {}), window: next.window.id };
+		this.actionSettings.set(key.id, nextSettings);
+		const keyAction = key as unknown as Partial<KeyAction>;
+		if (typeof keyAction.setSettings === "function") {
+			void keyAction.setSettings(nextSettings).catch(() => streamDeck.logger.warn("Could not sync usage bucket settings"));
+		}
 		this.ctx.refresh();
 	}
 
+	private async refreshQuota(key: KeyAction): Promise<void> {
+		const p = this.resolveProvider(key);
+		if (!p || this.refreshing.has(key.id)) return;
+		const keyAction = key as unknown as Partial<KeyAction>;
+		this.refreshing.add(key.id);
+		this.ctx.refresh();
+		try {
+			await this.ctx.client.refreshProvider(p.instanceId);
+			await keyAction.showOk?.();
+		} catch (err) {
+			streamDeck.logger.warn(`quota refresh failed: ${err instanceof Error ? err.message : String(err)}`);
+			await keyAction.showAlert?.();
+		} finally {
+			this.refreshing.delete(key.id);
+			this.ctx.refresh();
+		}
+	}
+
+	/** Cycle stops for one key: its own windows, plus unclaimed distinct sibling accounts (e.g. Codex Pro ↔ Codex Plus). */
+	private cycleEntriesFor(key: KeyAction, current: Provider): { provider: Provider; window: UsageWindow }[] {
+		const otherShown = new Set<string>();
+		for (const other of this.actions) {
+			if (other.id === key.id) continue;
+			const resolved = this.resolveProvider(other as KeyAction);
+			if (resolved) otherShown.add(resolved.instanceId);
+		}
+		const group = this.ctx.board.providers().filter(
+			(x) =>
+				x.instanceId === current.instanceId ||
+				(x.driver === current.driver &&
+					(x.usageLimits?.windows?.length ?? 0) > 0 &&
+					!otherShown.has(x.instanceId) &&
+					!isSameAccount(current, x)),
+		);
+		const multiAccount = group.length > 1;
+		const entries: { provider: Provider; window: UsageWindow }[] = [];
+		for (const prov of group) {
+			const ws = prov.usageLimits?.windows ?? [];
+			if (ws.length === 0) continue;
+			if (multiAccount) {
+				const primary = pickWindow(prov);
+				const ordered = primary ? [primary, ...ws.filter((w) => w.id !== primary.id)] : ws;
+				for (const w of ordered) entries.push({ provider: prov, window: w });
+			} else {
+				for (const w of ws) entries.push({ provider: prov, window: w });
+			}
+		}
+		return entries;
+	}
+
 	private remember(id: string, settings: JsonObject | undefined): void {
-		const provider = typeof settings?.provider === "string" ? settings.provider : this.ctx.preferences?.provider(id);
+		const provider = typeof settings?.provider === "string" ? settings.provider : this.ctx.preferences?.provider?.(id);
 		if (typeof settings?.provider === "string") {
-			void this.ctx.preferences?.selectProvider(id, settings.provider).catch(() => streamDeck.logger.warn("Could not save provider choice"));
+			void this.ctx.preferences?.selectProvider?.(id, settings.provider).catch(() => streamDeck.logger.warn("Could not save provider choice"));
 		}
 		if (provider) this.pinned.set(id, provider);
 		else this.pinned.delete(id);
+
+		const win = typeof settings?.window === "string" ? settings.window : this.ctx.preferences?.window?.(id);
+		if (typeof settings?.window === "string") {
+			void this.ctx.preferences?.selectWindow?.(id, settings.window).catch(() => streamDeck.logger.warn("Could not save usage bucket choice"));
+		}
+		if (win) this.pinnedWindow.set(id, win);
+		else this.pinnedWindow.delete(id);
 	}
 
 	private resolveProvider(a: KeyAction): Provider | undefined {
 		const providers = this.ctx.board.providers();
 		const pin = this.pinned.get(a.id);
-		if (pin) return providers.find((x) => x.instanceId === pin || x.driver === pin);
-		const claimed = new Set(this.pinned.values());
-		const rest = providers.filter((x) => !claimed.has(x.instanceId) && !claimed.has(x.driver));
+		if (pin) return matchPin(providers, pin);
+		const claimedIds = new Set<string>();
+		for (const pinnedVal of this.pinned.values()) {
+			const matched = matchPin(providers, pinnedVal);
+			if (matched) claimedIds.add(matched.instanceId);
+		}
+		const rest = providers.filter((x) => !claimedIds.has(x.instanceId));
 		const free = keysInOrder(this.actions).filter((k) => !this.pinned.has(k.id));
 		return rest[free.findIndex((k) => k.id === a.id)];
 	}
@@ -320,11 +462,14 @@ export class UsageAction extends SlotAction {
 	private activeWindow(id: string, p: Provider): UsageWindow | undefined {
 		const ws = p.usageLimits?.windows ?? [];
 		if (ws.length === 0) return undefined;
-		const pickedId = this.selectedWindow.get(id);
-		if (pickedId) {
-			const found = ws.find((w) => w.id === pickedId);
+		const picked = this.pinnedWindow.get(id);
+		if (picked?.startsWith("group:")) {
+			const target = picked.slice(6).toLowerCase();
+			const matching = ws.filter((w) => windowFamilyOf(w)?.toLowerCase() === target);
+			if (matching.length > 0) return [...matching].sort((a, b) => b.usedPercent - a.usedPercent)[0];
+		} else if (picked) {
+			const found = ws.find((w) => w.id === picked);
 			if (found) return found;
-			this.selectedWindow.delete(id);
 		}
 		return pickWindow(p);
 	}
@@ -334,13 +479,22 @@ export class UsageAction extends SlotAction {
 		const p = this.resolveProvider(a);
 		if (!p) return usageKey(undefined);
 		const w = this.activeWindow(a.id, p);
+		const entries = this.cycleEntriesFor(a, p);
+		const cycleIndex = w ? entries.findIndex((e) => e.provider.instanceId === p.instanceId && e.window.id === w.id) : -1;
+		const checkedMs = p.usageLimits?.checkedAt ? Date.parse(p.usageLimits.checkedAt) : Number.NaN;
+		const stale = Number.isFinite(checkedMs) && Date.now() - checkedMs > STALE_QUOTA_MS;
 		return usageKey({
 			name: p.displayName ?? p.instanceId,
 			driver: p.driver,
-			badge: badgeOf(p),
+			badge: badgeOf(p, w),
 			remaining: w ? 100 - w.usedPercent : undefined,
 			resetsAt: w?.resetsAt,
 			windowTag: w ? windowTagOf(w) : undefined,
+			cycleIndex: cycleIndex >= 0 ? cycleIndex : 0,
+			cycleCount: entries.length,
+			stale,
+			refreshing: this.refreshing.has(a.id),
+			tick: this.ctx.tick?.() ?? 0,
 		});
 	}
 }
@@ -530,25 +684,26 @@ export class InfobarAction extends SingletonAction {
 
 	private content(): Parameters<typeof infobarImage>[0] {
 		const { board } = this.ctx;
-		if (!board.online) return { online: false, tone: "idle", line: "" };
+		const tick = this.ctx.tick?.() ?? 0;
+		if (!board.online) return { online: false, tone: "idle", line: "", tick };
 		const curId = board.current()?.project.id;
 		const otherWaiting = board.needsYouQueue().filter((w) => w.thread.projectId !== curId && !guard.answered.has(w.request.id)).length;
 		const approval = board.approval();
 		if (approval && !guard.answered.has(approval.request.id)) {
-			return { online: true, tone: "alert", line: `Approve? ${KIND_LABEL[approval.request.kind] ?? approval.request.kind}`, sub: approval.thread.title };
+			return { online: true, tone: "alert", line: `Approve? ${KIND_LABEL[approval.request.kind] ?? approval.request.kind}`, sub: approval.thread.title, tick };
 		}
 		const q = board.question();
 		if (q && !guard.answered.has(q.request.id)) {
-			return { online: true, tone: "alert", line: "Question waiting", sub: q.thread.title };
+			return { online: true, tone: "alert", line: "Question waiting", sub: q.thread.title, tick };
 		}
 		const active = board.activeThread();
-		if (!active) return { online: true, tone: "idle", line: board.current()?.project.title ?? "No open threads", otherWaiting };
+		if (!active) return { online: true, tone: "idle", line: board.current()?.project.title ?? "No open threads", otherWaiting, tick };
 		const phase = board.phaseOf(active);
 		const todo = board.todo();
 		const tone = phase === "working" ? "working" : phase === "done" ? "done" : phase === "approval" || phase === "input" ? "alert" : "idle";
-		if (todo && todo.total) return { online: true, tone, line: todo.current ?? (todo.done >= todo.total ? "All steps done" : active.title), done: todo.done, total: todo.total, otherWaiting };
+		if (todo && todo.total) return { online: true, tone, line: todo.current ?? (todo.done >= todo.total ? "All steps done" : active.title), done: todo.done, total: todo.total, otherWaiting, tick };
 		const word = { working: "Working", done: "Done", error: "Error", stopped: "Stopped", idle: "Idle", approval: "Needs approval", input: "Has a question" }[phase];
-		return { online: true, tone, line: active.title, sub: `${word} · ${board.current()?.project.title ?? ""}`, otherWaiting };
+		return { online: true, tone, line: active.title, sub: `${word} · ${board.current()?.project.title ?? ""}`, otherWaiting, tick };
 	}
 }
 
@@ -575,6 +730,55 @@ async function focusAppWithAlert(ctx: Ctx, ev: KeyDownEvent): Promise<void> {
 	}
 }
 
+/** Matches an exact provider instanceId first, falling back to driver only for legacy pins. */
+function matchPin(providers: Provider[], pin: string): Provider | undefined {
+	return providers.find((x) => x.instanceId === pin) ?? providers.find((x) => x.driver === pin);
+}
+
+/** True when two sibling provider instances share the same authenticated account (e.g. Claude and ClaudeAPI). */
+function isSameAccount(a: Provider, b: Provider): boolean {
+	const ea = a.auth?.email?.trim().toLowerCase();
+	const eb = b.auth?.email?.trim().toLowerCase();
+	if (!ea || !eb || ea !== eb) return false;
+	const wa = a.auth?.workspaceId?.trim();
+	const wb = b.auth?.workspaceId?.trim();
+	return !wa || !wb || wa === wb;
+}
+
+const PERIOD_PART_RE = /^(?:weekly|session|monthly|daily|rolling|overall|total|auto|\d+\s*-?\s*(?:h|hr|hrs|hour|hours|d|day|days|m|min|mins|minute|minutes|wk|mo))$/i;
+
+function windowFamilyOf(w: UsageWindow): string | undefined {
+	if (!w.label.includes("·")) return undefined;
+	const parts = w.label
+		.split("·")
+		.map((s) => s.trim())
+		.filter(Boolean);
+	return parts.find((p) => !PERIOD_PART_RE.test(p));
+}
+
+function shortFamilyName(family: string): string {
+	if (/^gemini(?:\s+models)?$/i.test(family)) return "Gemini";
+	if (/^claude\s+and\s+gpt(?:\s+models)?$/i.test(family)) return "3P";
+	return family.replace(/\s+models$/i, "").trim();
+}
+
+function windowOptionsFor(p: Provider): { value: string; label: string }[] {
+	const ws = p.usageLimits?.windows ?? [];
+	const counts = new Map<string, number>();
+	for (const w of ws) {
+		const fam = windowFamilyOf(w);
+		if (fam) counts.set(fam, (counts.get(fam) ?? 0) + 1);
+	}
+	const groups: { value: string; label: string }[] = [];
+	for (const [fam, n] of counts) {
+		if (n >= 2) {
+			const shortLabel = /^claude\s+and\s+gpt(?:\s+models)?$/i.test(fam) ? "Claude & GPT" : shortFamilyName(fam);
+			groups.push({ value: `group:${fam}`, label: `${shortLabel} (Auto)` });
+		}
+	}
+	return [...groups, ...ws.map((w) => ({ value: w.id, label: w.label }))];
+}
+
 /** The most-used general window (model-specific windows only when there is nothing else). */
 function pickWindow(p: Provider): UsageWindow | undefined {
 	const ws = p.usageLimits?.windows ?? [];
@@ -592,15 +796,28 @@ function windowTagOf(w: UsageWindow): string {
 	} else {
 		dur = w.kind === "weekly" ? "7d" : w.kind === "monthly" ? "mo" : w.kind === "session" ? "5h" : w.label.split("·")[0].trim() || "win";
 	}
-	const modelSpecific = !!(w.modelIds?.length || w.label.includes("·"));
-	if (modelSpecific) {
-		const prefix = w.label.split("·")[0].trim();
+	const family = windowFamilyOf(w);
+	if (family) {
+		const prefix = shortFamilyName(family);
+		if (prefix && prefix.toLowerCase() !== dur.toLowerCase()) return `${prefix} ${dur}`;
+	} else if (w.modelIds?.length) {
+		const prefix = shortFamilyName(w.label.split("·")[0].trim());
 		if (prefix && prefix.toLowerCase() !== dur.toLowerCase()) return `${prefix} ${dur}`;
 	}
 	return dur;
 }
 
-/** "Codex 2" gets a "2" badge on the OpenAI mark. */
-function badgeOf(p: Provider): string | undefined {
-	return p.displayName?.match(/\s(\d+)$/)?.[1];
+/** Distinguishes sibling accounts (Codex Pro/Plus, Codex 2, ClaudeAPI) and Antigravity buckets (GEM/3P). */
+function badgeOf(p: Provider, w?: UsageWindow): string | undefined {
+	if (p.driver === "antigravity" && w) {
+		if (/gemini/i.test(w.id) || /gemini/i.test(w.label)) return "GEM";
+		if (/^3p\b/i.test(w.id) || /claude\s+and\s+gpt/i.test(w.label)) return "3P";
+	}
+	const name = p.displayName ?? "";
+	const digit = name.match(/\s(\d+)$/)?.[1];
+	if (digit) return digit;
+	if (/\bplus\b/i.test(name) || /(?:^|[_-])plus$/i.test(p.instanceId)) return "PLUS";
+	if (/\bpro\b/i.test(name) || /(?:^|[_-])pro$/i.test(p.instanceId)) return "PRO";
+	if (/api$/i.test(name) || /(?:^|[_-])api$/i.test(p.instanceId)) return "API";
+	return undefined;
 }

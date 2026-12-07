@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
+import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
@@ -44,8 +45,8 @@ export type Provider = {
 	driver: string;
 	displayName?: string;
 	enabled: boolean;
-	auth: { status: string; type?: string; label?: string };
-	usageLimits?: { windows: UsageWindow[]; unavailable?: { reason: string } };
+	auth: { status: string; type?: string; label?: string; email?: string; workspaceId?: string };
+	usageLimits?: { windows: UsageWindow[]; unavailable?: { reason: string }; checkedAt?: string };
 };
 
 export type PlanStep = { id: string; text: string; status: "pending" | "running" | "completed" };
@@ -66,6 +67,25 @@ type Pending = { resolve: (v: unknown) => void; reject: (e: Error) => void; time
 
 const ORCHESTRATION_PROTOCOL = "2";
 const T3_CLI = process.env.T3_CLI || path.join(os.homedir(), ".t3", "bin", "t3.cmd");
+const DEFAULT_SERVER_URL = "http://127.0.0.1:3773";
+
+/** Resolves T3 Code's local HTTP origin: explicit override, saved preference, live server-runtime.json port, or 3773. */
+export function discoverServerUrl(options?: { envUrl?: string; preferredUrl?: string; runtimeFile?: string }): string {
+	const envUrl = (options?.envUrl ?? process.env.T3DECK_URL)?.trim();
+	if (envUrl) return envUrl;
+	const preferred = options?.preferredUrl?.trim();
+	if (preferred) return preferred;
+	const runtimeFile = options?.runtimeFile ?? path.join(process.env.T3CODE_HOME || path.join(os.homedir(), ".t3"), "userdata", "server-runtime.json");
+	try {
+		const raw = JSON.parse(fs.readFileSync(runtimeFile, "utf8")) as { port?: unknown };
+		if (typeof raw?.port === "number" && Number.isInteger(raw.port) && raw.port > 0 && raw.port <= 65535) {
+			return `http://127.0.0.1:${raw.port}`;
+		}
+	} catch {
+		/* server-runtime.json absent or unreadable: fall back to default */
+	}
+	return DEFAULT_SERVER_URL;
+}
 
 export class T3Client extends EventEmitter {
 	state: ConnectionState = "connecting";
@@ -134,6 +154,16 @@ export class T3Client extends EventEmitter {
 	/** Sends one orchestration command and resolves when the server accepts it. */
 	dispatch(command: Record<string, unknown>): Promise<unknown> {
 		return this.call("orchestration.dispatchCommand", { commandId: randomUUID(), ...command });
+	}
+
+	/** Asks T3 Code to probe live usage quotas for one provider instance (or all when omitted). */
+	async refreshProvider(instanceId?: string): Promise<void> {
+		const res = (await this.call("server.refreshProviders", instanceId ? { instanceId } : {}, 25_000)) as { providers?: Provider[] } | null;
+		if (Array.isArray(res?.providers) && res.providers.length > 0) {
+			if (instanceId) this.mergeProviders(res.providers);
+			else this.replaceProviders(res.providers);
+			this.emitChange();
+		}
 	}
 
 	/** Desktop thread links navigate existing threads; `t3 app` creates a draft instead. */
@@ -464,15 +494,19 @@ export class T3Client extends EventEmitter {
 		if (item.type === "providerStatusDeltas") {
 			const list: Provider[] | undefined = item.payload?.providers;
 			if (!Array.isArray(list) || list.length === 0) return;
-			const known = new Set(this.providerOrder);
-			for (const p of list) {
-				if (!known.has(p.instanceId)) {
-					known.add(p.instanceId);
-					this.providerOrder.push(p.instanceId);
-				}
-				this.providers.set(p.instanceId, { ...this.providers.get(p.instanceId), ...p });
-			}
+			this.mergeProviders(list);
 			this.emitChange();
+		}
+	}
+
+	private mergeProviders(list: Provider[]): void {
+		const known = new Set(this.providerOrder);
+		for (const p of list) {
+			if (!known.has(p.instanceId)) {
+				known.add(p.instanceId);
+				this.providerOrder.push(p.instanceId);
+			}
+			this.providers.set(p.instanceId, { ...this.providers.get(p.instanceId), ...p });
 		}
 	}
 
