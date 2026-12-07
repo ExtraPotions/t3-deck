@@ -205,14 +205,412 @@ test("UsageAction formats window tags and cycles windows on key press", () => {
 	usage.render();
 	assert.equal(kUsage.images.at(-1).remaining, 40);
 	assert.equal(kUsage.images.at(-1).windowTag, "7d");
+	assert.equal(kUsage.images.at(-1).cycleCount, 3);
+	assert.equal(kUsage.images.at(-1).cycleIndex, 1);
 
-	// Press cycles to Sonnet (90% used -> 10% remaining, tag "Sonnet 7d"), then wraps to Session (80% remaining, "5h").
+	// Short tap cycles to Sonnet (90% used -> 10% remaining, tag "Sonnet 7d"), then wraps to Session (80% remaining, "5h").
 	usage.onKeyDown({ action: kUsage });
+	usage.onKeyUp({ action: kUsage });
 	assert.equal(kUsage.images.at(-1).remaining, 10);
 	assert.equal(kUsage.images.at(-1).windowTag, "Sonnet 7d");
 	usage.onKeyDown({ action: kUsage });
+	usage.onKeyUp({ action: kUsage });
 	assert.equal(kUsage.images.at(-1).remaining, 80);
 	assert.equal(kUsage.images.at(-1).windowTag, "5h");
+});
+
+test("UsageAction separates Codex Pro and Codex Plus buckets and pins Antigravity Gemini across page switches", () => {
+	const piSent = [];
+	const sdk = {
+		logger: { warn: () => {}, info: () => {} },
+		ui: { sendToPropertyInspector: async (msg) => piSent.push(msg) },
+	};
+	const actions = loadSource("actions", {
+		"@elgato/streamdeck": { __esModule: true, default: sdk, action: () => (type) => type, SingletonAction: class {} },
+		"./render": { usageKey: (p) => p },
+	});
+	const { Board } = loadSource("board");
+	const client = {
+		state: "online",
+		// codex_plus intentionally listed BEFORE codex to reproduce the old driver-match bug.
+		providerOrder: ["codex_plus", "codex", "claudeAgent", "antigravity"],
+		providers: new Map([
+			[
+				"codex_plus",
+				{
+					instanceId: "codex_plus",
+					driver: "codex",
+					displayName: "Codex Plus",
+					enabled: true,
+					auth: { status: "authenticated" },
+					usageLimits: {
+						windows: [
+							{ id: "primary", kind: "session", label: "Session", usedPercent: 0 },
+							{ id: "secondary", kind: "weekly", label: "Weekly", usedPercent: 36 },
+						],
+					},
+				},
+			],
+			[
+				"codex",
+				{
+					instanceId: "codex",
+					driver: "codex",
+					displayName: "Codex Pro",
+					enabled: true,
+					auth: { status: "authenticated" },
+					usageLimits: { windows: [{ id: "primary", kind: "weekly", label: "Weekly", usedPercent: 98 }] },
+				},
+			],
+			[
+				"claudeAgent",
+				{
+					instanceId: "claudeAgent",
+					driver: "claudeAgent",
+					displayName: "Claude",
+					enabled: true,
+					auth: { status: "authenticated" },
+					usageLimits: {
+						windows: [
+							{ id: "seven_day", kind: "weekly", label: "Weekly", usedPercent: 100 },
+							{ id: "seven_day_fable", kind: "weekly", label: "Weekly · Fable", usedPercent: 43 },
+						],
+					},
+				},
+			],
+			[
+				"antigravity",
+				{
+					instanceId: "antigravity",
+					driver: "antigravity",
+					displayName: "Antigravity",
+					enabled: true,
+					auth: { status: "authenticated" },
+					usageLimits: {
+						windows: [
+							{ id: "3p-5h", kind: "session", label: "Claude and GPT models · 5-hour", usedPercent: 27.3 },
+							{ id: "gemini-5h", kind: "session", label: "Gemini Models · 5-hour", usedPercent: 19.3 },
+							{ id: "3p-weekly", kind: "weekly", label: "Claude and GPT models · Weekly", usedPercent: 100 },
+							{ id: "gemini-weekly", kind: "weekly", label: "Gemini Models · Weekly", usedPercent: 55.4 },
+						],
+					},
+				},
+			],
+		]),
+	};
+	const savedProviders = new Map();
+	const savedWindows = new Map();
+	const preferences = {
+		provider: (id) => savedProviders.get(id),
+		window: (id) => savedWindows.get(id),
+		selectProvider: async (id, v) => {
+			savedProviders.set(id, v);
+		},
+		selectWindow: async (id, v) => {
+			savedWindows.set(id, v);
+		},
+	};
+	const board = new Board(client, () => {});
+	// Board.providers() orders Codex Pro ("codex") ahead of Codex Plus ("codex_plus").
+	assert.deepEqual(
+		board.providers().map((p) => p.instanceId),
+		["claudeAgent", "codex", "codex_plus", "antigravity"],
+	);
+
+	const usage = new actions.UsageAction({ client, board, preferences, refresh: () => usage.render() });
+	const kPro = makeKey("k-pro", 0, 0);
+	const kPlus = makeKey("k-plus", 0, 1);
+	const kUnpinned = makeKey("k-free", 0, 2);
+	const kAgGem = makeKey("k-ag-gem", 1, 0);
+	const kAg3p = makeKey("k-ag-3p", 1, 1);
+	const kClaudeFable = makeKey("k-fable", 1, 2);
+	for (const k of [kPro, kPlus, kUnpinned, kAgGem, kAg3p, kClaudeFable]) {
+		k.saved = [];
+		k.setSettings = async (s) => k.saved.push(s);
+	}
+	usage.actions = [kPro, kPlus, kUnpinned, kAgGem, kAg3p, kClaudeFable];
+
+	// Pin Codex Pro ("codex") and Codex Plus ("codex_plus"), plus Antigravity Gemini group & 3P group, plus Claude Fable.
+	usage.onWillAppear({ action: kPro, payload: { settings: { provider: "codex" } } });
+	usage.onWillAppear({ action: kPlus, payload: { settings: { provider: "codex_plus" } } });
+	usage.onWillAppear({ action: kUnpinned, payload: { settings: {} } });
+	usage.onWillAppear({ action: kAgGem, payload: { settings: { provider: "antigravity", window: "group:Gemini Models" } } });
+	usage.onWillAppear({ action: kAg3p, payload: { settings: { provider: "antigravity", window: "3p-weekly" } } });
+	usage.onWillAppear({ action: kClaudeFable, payload: { settings: { provider: "claudeAgent", window: "seven_day_fable" } } });
+	usage.render();
+
+	// Codex Pro shows 2% remaining with "PRO" badge; Codex Plus shows 64% remaining with "PLUS" badge.
+	assert.equal(kPro.images.at(-1).name, "Codex Pro");
+	assert.equal(kPro.images.at(-1).remaining, 2);
+	assert.equal(kPro.images.at(-1).badge, "PRO");
+	assert.equal(kPlus.images.at(-1).name, "Codex Plus");
+	assert.equal(kPlus.images.at(-1).remaining, 64);
+	assert.equal(kPlus.images.at(-1).badge, "PLUS");
+
+	// Antigravity Gemini tracks Gemini Weekly (44.6% remaining) even though 3P Weekly is 100% used!
+	assert.equal(Math.round(kAgGem.images.at(-1).remaining * 10) / 10, 44.6);
+	assert.equal(kAgGem.images.at(-1).badge, "GEM");
+	assert.equal(kAgGem.images.at(-1).windowTag, "Gemini 7d");
+	assert.equal(kAg3p.images.at(-1).remaining, 0);
+	assert.equal(kAg3p.images.at(-1).badge, "3P");
+	assert.equal(kAg3p.images.at(-1).windowTag, "3P 7d");
+	assert.equal(kClaudeFable.images.at(-1).windowTag, "Fable 7d");
+
+	// Unpinned key gets Codex Plus when only Codex Pro is pinned (does not claim whole "codex" driver).
+	usage.onWillDisappear({ action: kPlus });
+	usage.actions = [kPro, kUnpinned, kAgGem, kAg3p, kClaudeFable];
+	usage.render();
+	assert.equal(kUnpinned.images.at(-1).name, "Codex Plus");
+
+	// Pressing Antigravity key cycles to gemini-weekly and persists across page flip (onWillDisappear -> onWillAppear).
+	usage.onKeyDown({ action: kAg3p });
+	usage.onKeyUp({ action: kAg3p });
+	assert.equal(savedWindows.get("k-ag-3p"), "gemini-weekly");
+	assert.equal(kAg3p.saved.at(-1).provider, "antigravity");
+	assert.equal(kAg3p.saved.at(-1).window, "gemini-weekly");
+	usage.onWillDisappear({ action: kAg3p });
+	usage.onWillAppear({ action: kAg3p, payload: { settings: {} } });
+	usage.render();
+	assert.equal(kAg3p.images.at(-1).badge, "GEM");
+	assert.equal(kAg3p.images.at(-1).windowTag, "Gemini 7d");
+
+	// Property Inspector payload includes Antigravity family groups and individual windows.
+	usage.onSendToPlugin({ payload: { event: "getProviders" } });
+	const agOpt = piSent.at(-1).providers.find((p) => p.value === "antigravity");
+	assert.ok(agOpt.windows.some((w) => w.value === "group:Gemini Models" && w.label === "Gemini (Auto)"));
+	assert.ok(agOpt.windows.some((w) => w.value === "gemini-weekly"));
+});
+
+test("UsageAction tap cycles sibling Codex accounts on one key while keeping separate keys and same-account siblings isolated", () => {
+	const sdk = { logger: { warn: () => {}, info: () => {} }, ui: { sendToPropertyInspector: async () => {} } };
+	const actions = loadSource("actions", {
+		"@elgato/streamdeck": { __esModule: true, default: sdk, action: () => (type) => type, SingletonAction: class {} },
+		"./render": { usageKey: (p) => p },
+	});
+	const { Board } = loadSource("board");
+	const client = {
+		state: "online",
+		providerOrder: ["codex_plus", "codex", "claudeAgent", "claudeAgent_claudeapi"],
+		providers: new Map([
+			[
+				"codex_plus",
+				{
+					instanceId: "codex_plus",
+					driver: "codex",
+					displayName: "Codex Plus",
+					enabled: true,
+					auth: { status: "authenticated", email: "plus@example.com", workspaceId: "ws-plus" },
+					usageLimits: {
+						windows: [
+							{ id: "primary", kind: "session", label: "Session", usedPercent: 0 },
+							{ id: "secondary", kind: "weekly", label: "Weekly", usedPercent: 36 },
+						],
+					},
+				},
+			],
+			[
+				"codex",
+				{
+					instanceId: "codex",
+					driver: "codex",
+					displayName: "Codex Pro",
+					enabled: true,
+					auth: { status: "authenticated", email: "pro@example.com", workspaceId: "ws-pro" },
+					usageLimits: { windows: [{ id: "primary", kind: "weekly", label: "Weekly", usedPercent: 98 }] },
+				},
+			],
+			[
+				"claudeAgent",
+				{
+					instanceId: "claudeAgent",
+					driver: "claudeAgent",
+					displayName: "Claude",
+					enabled: true,
+					auth: { status: "authenticated", email: "pro@example.com", workspaceId: "ws-claude" },
+					usageLimits: {
+						windows: [
+							{ id: "seven_day", kind: "weekly", label: "Weekly", usedPercent: 100 },
+							{ id: "seven_day_fable", kind: "weekly", label: "Weekly · Fable", usedPercent: 43 },
+						],
+					},
+				},
+			],
+			[
+				"claudeAgent_claudeapi",
+				{
+					instanceId: "claudeAgent_claudeapi",
+					driver: "claudeAgent",
+					displayName: "ClaudeAPI",
+					enabled: true,
+					auth: { status: "authenticated", email: "pro@example.com" },
+					usageLimits: {
+						windows: [
+							{ id: "seven_day", kind: "weekly", label: "Weekly", usedPercent: 100 },
+							{ id: "seven_day_fable", kind: "weekly", label: "Weekly · Fable", usedPercent: 43 },
+						],
+					},
+				},
+			],
+		]),
+	};
+	const savedProviders = new Map();
+	const savedWindows = new Map();
+	const preferences = {
+		provider: (id) => savedProviders.get(id),
+		window: (id) => savedWindows.get(id),
+		selectProvider: async (id, v) => {
+			savedProviders.set(id, v);
+		},
+		selectWindow: async (id, v) => {
+			savedWindows.set(id, v);
+		},
+	};
+	const board = new Board(client, () => {});
+	const usage = new actions.UsageAction({ client, board, preferences, refresh: () => usage.render() });
+
+	const kCodex = makeKey("k-codex", 1, 1);
+	const kClaude = makeKey("k-claude", 0, 1);
+	for (const k of [kCodex, kClaude]) {
+		k.saved = [];
+		k.setSettings = async (s) => k.saved.push(s);
+	}
+	usage.actions = [kClaude, kCodex];
+	usage.onWillAppear({ action: kClaude, payload: { settings: { provider: "claudeAgent" } } });
+	usage.onWillAppear({ action: kCodex, payload: { settings: { provider: "codex" } } });
+	usage.render();
+
+	// Single Codex key starts on Codex Pro (PRO 2% 7d).
+	assert.equal(kCodex.images.at(-1).name, "Codex Pro");
+	assert.equal(kCodex.images.at(-1).badge, "PRO");
+	assert.equal(kCodex.images.at(-1).remaining, 2);
+
+	const tap = (k) => {
+		usage.onKeyDown({ action: k });
+		usage.onKeyUp({ action: k });
+	};
+
+	// Tap 1 -> Codex Plus Weekly (PLUS 64% 7d), persisted to both settings and preferences.
+	tap(kCodex);
+	assert.equal(kCodex.images.at(-1).name, "Codex Plus");
+	assert.equal(kCodex.images.at(-1).badge, "PLUS");
+	assert.equal(kCodex.images.at(-1).remaining, 64);
+	assert.equal(kCodex.images.at(-1).windowTag, "7d");
+	assert.equal(kCodex.images.at(-1).cycleCount, 3);
+	assert.equal(kCodex.images.at(-1).cycleIndex, 1);
+	assert.equal(savedProviders.get("k-codex"), "codex_plus");
+	assert.equal(savedWindows.get("k-codex"), "secondary");
+	assert.deepEqual(structuredClone(kCodex.saved.at(-1)), { provider: "codex_plus", window: "secondary" });
+
+	// Survives page switch (onWillDisappear -> onWillAppear).
+	usage.onWillDisappear({ action: kCodex });
+	usage.onWillAppear({ action: kCodex, payload: { settings: { provider: "codex_plus", window: "secondary" } } });
+	usage.render();
+	assert.equal(kCodex.images.at(-1).name, "Codex Plus");
+	assert.equal(kCodex.images.at(-1).remaining, 64);
+
+	// Tap 2 -> Codex Plus Session (+ 100% 5h).
+	tap(kCodex);
+	assert.equal(kCodex.images.at(-1).name, "Codex Plus");
+	assert.equal(kCodex.images.at(-1).remaining, 100);
+	assert.equal(kCodex.images.at(-1).windowTag, "5h");
+
+	// Tap 3 -> wraps back to Codex Pro (PRO 2% 7d).
+	tap(kCodex);
+	assert.equal(kCodex.images.at(-1).name, "Codex Pro");
+	assert.equal(kCodex.images.at(-1).badge, "PRO");
+	assert.equal(kCodex.images.at(-1).remaining, 2);
+	assert.equal(savedProviders.get("k-codex"), "codex");
+
+	// Same-account sibling (ClaudeAPI with same email) is NOT mixed into Claude's tap cycle.
+	tap(kClaude);
+	assert.equal(kClaude.images.at(-1).name, "Claude");
+	assert.equal(kClaude.images.at(-1).windowTag, "Fable 7d");
+	tap(kClaude);
+	assert.equal(kClaude.images.at(-1).name, "Claude");
+	assert.equal(kClaude.images.at(-1).windowTag, "7d");
+
+	// When a second Usage key is placed and pinned to Codex Plus, neither key cycles into the other's account.
+	const kCodex2 = makeKey("k-codex-2", 2, 1);
+	kCodex2.saved = [];
+	kCodex2.setSettings = async (s) => kCodex2.saved.push(s);
+	usage.actions = [kClaude, kCodex, kCodex2];
+	usage.onWillAppear({ action: kCodex2, payload: { settings: { provider: "codex_plus" } } });
+	usage.render();
+	tap(kCodex);
+	assert.equal(kCodex.images.at(-1).name, "Codex Pro");
+	tap(kCodex2);
+	assert.equal(kCodex2.images.at(-1).name, "Codex Plus");
+	assert.equal(kCodex2.images.at(-1).windowTag, "5h");
+	tap(kCodex2);
+	assert.equal(kCodex2.images.at(-1).name, "Codex Plus");
+	assert.equal(kCodex2.images.at(-1).windowTag, "7d");
+});
+
+test("UsageAction long-press refreshes live quota without cycling and flags stale readings", async () => {
+	const sdk = { logger: { warn: () => {}, info: () => {} }, ui: { sendToPropertyInspector: async () => {} } };
+	const actions = loadSource("actions", {
+		"@elgato/streamdeck": { __esModule: true, default: sdk, action: () => (type) => type, SingletonAction: class {} },
+		"./render": { usageKey: (p) => p },
+	});
+	const { Board } = loadSource("board");
+	const refreshed = [];
+	let failRefresh = false;
+	const staleIso = new Date(Date.now() - 20 * 60 * 1000).toISOString();
+	const client = {
+		state: "online",
+		providerOrder: ["codex"],
+		providers: new Map([
+			[
+				"codex",
+				{
+					instanceId: "codex",
+					driver: "codex",
+					displayName: "Codex Pro",
+					enabled: true,
+					auth: { status: "authenticated" },
+					usageLimits: {
+						checkedAt: staleIso,
+						windows: [
+							{ id: "w1", kind: "session", label: "Session", usedPercent: 10 },
+							{ id: "w2", kind: "weekly", label: "Weekly", usedPercent: 90 },
+						],
+					},
+				},
+			],
+		]),
+		refreshProvider: async (id) => {
+			refreshed.push(id);
+			if (failRefresh) throw new Error("boom");
+			client.providers.get("codex").usageLimits.checkedAt = new Date().toISOString();
+		},
+	};
+	const board = new Board(client, () => {});
+	const usage = new actions.UsageAction({ client, board, holdMs: 15, refresh: () => usage.render() });
+	const k = makeKey("k-hold");
+	usage.actions = [k];
+	usage.onWillAppear({ action: k, payload: { settings: { provider: "codex" } } });
+	usage.render();
+
+	assert.equal(k.images.at(-1).stale, true);
+	assert.equal(k.images.at(-1).windowTag, "7d");
+
+	// Hold past holdMs -> refreshes without cycling on release.
+	usage.onKeyDown({ action: k });
+	await new Promise((r) => setTimeout(r, 35));
+	usage.onKeyUp({ action: k });
+	assert.deepEqual(refreshed, ["codex"]);
+	assert.equal(k.okCount(), 1);
+	assert.equal(k.images.at(-1).stale, false);
+	assert.equal(k.images.at(-1).windowTag, "7d");
+	assert.equal(usage.isAnimating(), false);
+
+	// Failed refresh alerts cleanly.
+	failRefresh = true;
+	usage.onKeyDown({ action: k });
+	await new Promise((r) => setTimeout(r, 35));
+	usage.onKeyUp({ action: k });
+	assert.equal(k.alertCount(), 1);
+	assert.equal(usage.isAnimating(), false);
 });
 
 test("InfobarAction includes otherWaiting badge when idle/working and hides it during current alert", () => {
@@ -263,13 +661,16 @@ test("render.ts outputs valid escaped SVGs, numeric count above 8 projects, and 
 		render.answerKey("accept", { kind: "Run command", title: "Fix & test" }, true),
 		render.answerKey("decline", undefined, false),
 		render.usageKey({ name: "Claude", driver: "claudeAgent", remaining: 75, windowTag: "5h", resetsAt: new Date(Date.now() + 3_600_000).toISOString() }),
-		render.usageKey({ name: "Codex", driver: "codex", badge: "2", remaining: 0 }),
+		render.usageKey({ name: "Codex", driver: "codex", badge: "PRO", remaining: 0, cycleIndex: 0, cycleCount: 3 }),
+		render.usageKey({ name: "Codex Plus", driver: "codex", badge: "PLUS", remaining: 64, windowTag: "7d", cycleIndex: 1, cycleCount: 3, stale: true }),
+		render.usageKey({ name: "Antigravity", driver: "antigravity", badge: "GEM", remaining: 45, windowTag: "Gemini 7d", refreshing: true, tick: 3 }),
 		render.planKey({ driver: "cursor", plan: "Pro", authed: false }),
 		render.askKey({ n: 1, header: "Choice & Co", text: "<Option>" }, 1),
 		render.focusKey(),
 		render.stopKey(true),
 		render.stopKey(false),
-		render.infobarImage({ online: true, tone: "working", line: "Test & <Run>", sub: "Working", otherWaiting: 2 }),
+		render.infobarImage({ online: true, tone: "working", line: "Test & <Run>", sub: "Working", otherWaiting: 2, tick: 2 }),
+		render.infobarImage({ online: true, tone: "alert", line: "Approve? Run command", sub: "T3 Deck", tick: 3 }),
 	];
 
 	for (const uri of svgs) {
@@ -284,28 +685,49 @@ test("render.ts outputs valid escaped SVGs, numeric count above 8 projects, and 
 	assert.match(projSvg, />A &amp; B &lt;1&gt;</);
 	assert.match(projSvg, />&quot;2&quot;</);
 
-	const barSvg = decode(svgs.at(-1));
-	assert.match(barSvg, /<rect x="146" y="6" width="18" height="18" rx="4"/);
+	const barSvg = decode(svgs.at(-2));
+	assert.match(barSvg, /<rect x="144" y="6" width="20" height="19" rx="4"/);
+	assert.match(barSvg, /<rect x="169" y="4" width="60" height="42" rx="6"/);
 	assert.match(barSvg, />2</);
+
+	// Animations change SVG across ticks for active states, and stay static when idle.
+	assert.notEqual(render.progressKey(undefined, "working", 0), render.progressKey(undefined, "working", 2));
+	assert.equal(render.progressKey(undefined, "idle", 0), render.progressKey(undefined, "idle", 2));
+	assert.notEqual(render.answerKey("accept", { kind: "Run command", title: "T" }, true, 0), render.answerKey("accept", { kind: "Run command", title: "T" }, true, 2));
+	assert.notEqual(render.needsYouKey(2, 0), render.needsYouKey(2, 2));
+	assert.equal(render.needsYouKey(0, 0), render.needsYouKey(0, 2));
+	assert.notEqual(
+		render.infobarImage({ online: true, tone: "working", line: "Build", done: 2, total: 4, tick: 0 }),
+		render.infobarImage({ online: true, tone: "working", line: "Build", done: 2, total: 4, tick: 3 }),
+	);
+	assert.notEqual(
+		render.usageKey({ name: "Codex", driver: "codex", remaining: 50, refreshing: true, tick: 0 }),
+		render.usageKey({ name: "Codex", driver: "codex", remaining: 50, refreshing: true, tick: 3 }),
+	);
 });
 
-test("ui/usage.html populates providers, preserves driver pin, updates dropdown on didReceiveSettings, and clears", () => {
+test("ui/usage.html populates providers and buckets, preserves driver pin, updates dropdowns on didReceiveSettings, and clears", () => {
 	const html = fs.readFileSync(path.join(__dirname, "../com.expdare.t3deck.sdPlugin/ui/usage.html"), "utf8");
 	const match = html.match(/<script>([\s\S]*?)<\/script>/);
 	assert.ok(match);
 
 	const sent = [];
-	const listeners = new Map();
-	const selectEl = {
-		options: [],
-		value: "",
-		replaceChildren(...children) {
-			this.options = children;
-		},
-		addEventListener(type, fn) {
-			listeners.set(type, fn);
-		},
+	const makeSelect = () => {
+		const listeners = new Map();
+		return {
+			options: [],
+			value: "",
+			listeners,
+			replaceChildren(...children) {
+				this.options = children;
+			},
+			addEventListener(type, fn) {
+				listeners.set(type, fn);
+			},
+		};
 	};
+	const selectEl = makeSelect();
+	const windowSelectEl = makeSelect();
 	let wsInstance;
 	class FakeWebSocket {
 		constructor(url) {
@@ -321,7 +743,7 @@ test("ui/usage.html populates providers, preserves driver pin, updates dropdown 
 	vm.runInNewContext(match[1], {
 		window: win,
 		document: {
-			getElementById: (id) => (id === "provider" ? selectEl : null),
+			getElementById: (id) => (id === "provider" ? selectEl : id === "window" ? windowSelectEl : null),
 			createElement: () => ({ value: "", textContent: "" }),
 		},
 		WebSocket: FakeWebSocket,
@@ -335,20 +757,42 @@ test("ui/usage.html populates providers, preserves driver pin, updates dropdown 
 	wsInstance.onmessage({
 		data: JSON.stringify({
 			event: "sendToPropertyInspector",
-			payload: { event: "providers", providers: [{ value: "cursor-inst", driver: "cursor", label: "Cursor" }, { value: "claude-inst", driver: "claudeAgent", label: "Claude" }] },
+			payload: {
+				event: "providers",
+				providers: [
+					{ value: "cursor-inst", driver: "cursor", label: "Grok Build", windows: [{ value: "totalPercentUsed", label: "Overall" }] },
+					{
+						value: "antigravity",
+						driver: "antigravity",
+						label: "Antigravity",
+						windows: [
+							{ value: "group:Gemini Models", label: "Gemini (Auto)" },
+							{ value: "gemini-weekly", label: "Gemini Models · Weekly" },
+						],
+					},
+				],
+			},
 		}),
 	});
 	assert.equal(selectEl.value, "");
+	assert.equal(windowSelectEl.value, "");
 
-	// Restored settings arrive asynchronously after providers -> must update dropdown immediately.
+	// Restored settings arrive asynchronously after providers -> must update both dropdowns immediately.
 	wsInstance.onmessage({ data: JSON.stringify({ event: "didReceiveSettings", payload: { settings: { provider: "cursor" } } }) });
 	assert.equal(selectEl.value, "cursor-inst");
 
-	selectEl.value = "claude-inst";
-	listeners.get("change")();
-	assert.deepEqual(sent.at(-1), { event: "setSettings", context: "pi-ctx", payload: { provider: "claude-inst" } });
+	// Switching provider resets window to "" and populates the new provider's buckets.
+	selectEl.value = "antigravity";
+	selectEl.listeners.get("change")();
+	assert.deepEqual(sent.at(-1), { event: "setSettings", context: "pi-ctx", payload: { provider: "antigravity", window: "" } });
+	assert.ok(windowSelectEl.options.some((o) => o.value === "group:Gemini Models"));
+
+	// Selecting Gemini bucket saves window alongside provider.
+	windowSelectEl.value = "group:Gemini Models";
+	windowSelectEl.listeners.get("change")();
+	assert.deepEqual(sent.at(-1), { event: "setSettings", context: "pi-ctx", payload: { provider: "antigravity", window: "group:Gemini Models" } });
 
 	selectEl.value = "";
-	listeners.get("change")();
-	assert.deepEqual(sent.at(-1), { event: "setSettings", context: "pi-ctx", payload: { provider: "" } });
+	selectEl.listeners.get("change")();
+	assert.deepEqual(sent.at(-1), { event: "setSettings", context: "pi-ctx", payload: { provider: "", window: "" } });
 });

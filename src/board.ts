@@ -256,7 +256,11 @@ export class Board {
 		const order = this.client.providerOrder;
 		const list = order.map((id) => this.client.providers.get(id)!).filter((p) => p && p.enabled && p.auth?.status === "authenticated");
 		const rank = (p: Provider) => (p.driver === "claudeAgent" ? 0 : p.driver === "codex" ? 1 : p.driver === "cursor" ? 2 : 3);
-		return list.map((p, i) => ({ p, i })).sort((a, b) => rank(a.p) - rank(b.p) || a.i - b.i).map((x) => x.p);
+		const primary = (p: Provider) => (p.instanceId === p.driver ? 0 : 1);
+		return list
+			.map((p, i) => ({ p, i }))
+			.sort((a, b) => rank(a.p) - rank(b.p) || primary(a.p) - primary(b.p) || a.i - b.i)
+			.map((x) => x.p);
 	}
 
 	private oldestWaiting(match: (r: PendingRequest) => boolean): Waiting | undefined {

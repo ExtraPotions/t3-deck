@@ -3,11 +3,11 @@ import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
-type Data = { currentProjectId?: string; providers: Record<string, string>; serverUrl?: string };
+type Data = { currentProjectId?: string; providers: Record<string, string>; windows: Record<string, string>; serverUrl?: string };
 
 /** Non-secret choices live outside Stream Deck's process and profile cache. */
 export class Preferences {
-	private data: Data = { providers: {} };
+	private data: Data = { providers: {}, windows: {} };
 	private pending: Promise<void> = Promise.resolve();
 	private writable = false;
 
@@ -26,6 +26,7 @@ export class Preferences {
 				typeof value.providers !== "object" ||
 				Array.isArray(value.providers) ||
 				Object.values(value.providers).some((v) => typeof v !== "string") ||
+				(value.windows !== undefined && (!value.windows || typeof value.windows !== "object" || Array.isArray(value.windows) || Object.values(value.windows).some((v) => typeof v !== "string"))) ||
 				(value.currentProjectId !== undefined && typeof value.currentProjectId !== "string") ||
 				(value.serverUrl !== undefined && !isValidHttpUrl(value.serverUrl))
 			) {
@@ -34,6 +35,7 @@ export class Preferences {
 			this.data = {
 				currentProjectId: value.currentProjectId,
 				providers: value.providers,
+				windows: value.windows ?? {},
 				...(value.serverUrl !== undefined ? { serverUrl: value.serverUrl } : {}),
 			};
 		} catch (err) {
@@ -47,6 +49,7 @@ export class Preferences {
 	get currentProjectId(): string | undefined { return this.data.currentProjectId; }
 	get serverUrl(): string | undefined { return this.data.serverUrl; }
 	provider(actionId: string): string | undefined { return Object.hasOwn(this.data.providers, actionId) ? this.data.providers[actionId] : undefined; }
+	window(actionId: string): string | undefined { return Object.hasOwn(this.data.windows, actionId) ? this.data.windows[actionId] : undefined; }
 
 	selectProject(id: string): Promise<void> {
 		if (!this.writable) return Promise.reject(new Error("Preferences were not loaded; original file preserved"));
@@ -59,6 +62,13 @@ export class Preferences {
 		if (!this.writable) return Promise.reject(new Error("Preferences were not loaded; original file preserved"));
 		if (this.provider(actionId) === provider) return this.pending;
 		this.data.providers[actionId] = provider;
+		return this.save();
+	}
+
+	selectWindow(actionId: string, windowId: string): Promise<void> {
+		if (!this.writable) return Promise.reject(new Error("Preferences were not loaded; original file preserved"));
+		if (this.window(actionId) === windowId) return this.pending;
+		this.data.windows[actionId] = windowId;
 		return this.save();
 	}
 

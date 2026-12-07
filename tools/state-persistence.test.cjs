@@ -29,16 +29,19 @@ test("preferences survive a new instance, concurrent saves, valid serverUrl, and
 		const p = new Preferences(file);
 		await p.load();
 		assert.equal(p.serverUrl, "http://100.64.0.5:3773");
-		await Promise.all([p.selectProject("chosen"), p.selectProvider("key", "cursor")]);
+		await Promise.all([p.selectProject("chosen"), p.selectProvider("key", "cursor"), p.selectWindow("key", "group:Gemini Models")]);
 		const restored = new Preferences(file);
 		await restored.load();
 		assert.equal(restored.currentProjectId, "chosen");
 		assert.equal(restored.provider("key"), "cursor");
+		assert.equal(restored.window("key"), "group:Gemini Models");
 		assert.equal(restored.serverUrl, "http://100.64.0.5:3773");
 		await restored.selectProvider("key", "");
+		await restored.selectWindow("key", "");
 		const cleared = new Preferences(file);
 		await cleared.load();
 		assert.equal(cleared.provider("key"), "");
+		assert.equal(cleared.window("key"), "");
 		assert.deepEqual(fs.readdirSync(dir), ["preferences.json"]);
 	} finally {
 		fs.rmSync(dir, { recursive: true, force: true });
@@ -66,6 +69,11 @@ test("invalid preferences and invalid serverUrl are preserved rather than overwr
 			await assert.rejects(p2.load());
 			assert.equal(fs.readFileSync(file, "utf8"), raw);
 		}
+		const badWinRaw = JSON.stringify({ version: 1, providers: {}, windows: { k: 42 } });
+		fs.writeFileSync(file, badWinRaw);
+		const p3 = new Preferences(file);
+		await assert.rejects(p3.load());
+		assert.equal(fs.readFileSync(file, "utf8"), badWinRaw);
 	} finally {
 		fs.rmSync(dir, { recursive: true, force: true });
 	}

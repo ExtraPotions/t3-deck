@@ -6,28 +6,31 @@ import { FOCUS_ICON_PNG } from "./focus-icon";
 const C = {
 	bg: "#1A1E24",
 	bgDeep: "#111418",
+	bgCard: "#0D1015",
 	track: "#2A3038",
 	dim: "#3A414C",
-	muted: "#8A94A3",
+	muted: "#A2ACB9",
 	text: "#FFFFFF",
 	crimson: "#C8102E",
 	green: "#2BB673",
 	amber: "#F5A524",
+	amberSoft: "#FCD34D",
 	blue: "#3B82F6",
 };
 
 // ---------- keys ----------
 
 // Every key follows the Usage key's layout: the border is a status ring (grey track when idle, full colour when the key
-// needs you or is active), a mark sits at the top (y≈50), one large line below it (y≈104), and an optional small caption (y≈123).
+// needs you or is active), a mark sits at the top (y≈48), one large line below it (y≈101), and an optional caption (y≈123).
 
 export function offlineKey(): string {
-	return svg(frame(C.bg) + ring() + glyph("plug", 72, 56, 44, C.dim) + label(72, 112, "T3 offline", 15, C.muted, 600));
+	return svg(frame(C.bg) + ring() + glyph("plug", 72, 54, 44, C.dim) + label(72, 112, "T3 offline", 16, C.muted, 700));
 }
 
-export function needsYouKey(count: number): string {
+export function needsYouKey(count: number, tick = 0): string {
 	const color = count ? C.amber : C.muted;
-	return svg(frame(C.bg) + ring(count ? color : undefined) + glyph("alert", 72, 48, 46, color) + label(72, 111, String(count), 32, color, 800));
+	const wash = count ? tint(C.amber, pulse(tick, 0.08, 0.2)) : "";
+	return svg(frame(C.bg) + wash + ring(count ? color : undefined) + glyph("alert", 72, 48, 46, color) + label(72, 111, String(count), 32, color, 800));
 }
 
 export function projectKey(p: { title: string; index: number; count: number; needsYou: boolean; others: number; direction?: "prev" | "next" }): string {
@@ -38,55 +41,82 @@ export function projectKey(p: { title: string; index: number; count: number; nee
 }
 
 /** The todo plan fills the ring like a usage gauge; its colour is the thread's phase. */
-export function progressKey(t: { done: number; total: number; current?: string } | undefined, phase: Phase | undefined): string {
+export function progressKey(t: { done: number; total: number; current?: string } | undefined, phase: Phase | undefined, tick = 0): string {
 	const look = phaseLook(phase);
+	const working = phase === "working";
 	if (!t) {
 		const active = phase !== undefined && phase !== "idle" && phase !== "stopped";
-		return svg(frame(C.bg) + ring(active ? look.color : undefined) + glyph("checklist", 72, 52, 52, active ? look.color : C.muted) + label(72, 110, look.text, 15, active ? C.text : C.muted, 700));
+		const border = working ? borderSweep(tick, look.color) : ring(active ? look.color : undefined);
+		const wash = working ? tint(look.color, pulse(tick, 0.06, 0.14)) : "";
+		return svg(frame(C.bg) + wash + border + glyph("checklist", 72, 50, 52, active ? look.color : C.muted) + label(72, 110, look.text, 17, active ? C.text : C.muted, 700));
 	}
 	const pct = t.total ? t.done / t.total : 0;
 	const color = pct >= 1 ? C.green : phase === "approval" || phase === "input" ? C.amber : phase === "error" ? C.crimson : C.blue;
 	const step = t.current ?? (pct >= 1 ? "All done" : "");
+	const wash = working ? tint(color, pulse(tick, 0.05, 0.13)) : "";
 	return svg(
 		frame(C.bg) +
+			wash +
 			borderGauge(pct, color) +
-			glyph("checklist", 72, 44, 44, color) +
-			label(72, 96, `${t.done}/${t.total}`, 28, C.text, 800) +
-			label(72, 120, ellipsis(step, 17), 12, C.muted, 500),
+			glyph("checklist", 72, 43, 44, color) +
+			label(72, 95, `${t.done}/${t.total}`, 28, C.text, 800) +
+			label(72, 122, ellipsis(step, 13), 13, C.muted, 600),
 	);
 }
 
-/** Waiting: a tint and full ring in the decision's colour. Nothing waiting: a dim mark on a grey ring. */
-export function answerKey(decision: "accept" | "decline", w: { kind: string; title: string } | undefined, online: boolean): string {
+/** Waiting: a breathing tint and full ring in the decision's colour. Nothing waiting: a dim mark on a grey ring. */
+export function answerKey(decision: "accept" | "decline", w: { kind: string; title: string } | undefined, online: boolean, tick = 0): string {
 	const icon = decision === "accept" ? "approve" : "deny";
 	const color = decision === "accept" ? C.green : C.crimson;
 	if (!online || !w) return svg(frame(C.bg) + ring() + glyph(icon, 72, 72, 64, C.muted));
 	return svg(
 		frame(C.bg) +
-			tint(color) +
+			tint(color, pulse(tick, 0.1, 0.22)) +
 			ring(color) +
-			glyph(icon, 72, 48, 54, color) +
-			label(72, 100, ellipsis(w.kind, 13), w.kind.length > 9 ? 15 : 19, C.text, 700) +
-			label(72, 121, ellipsis(w.title, 18), 12, C.muted, 500),
+			glyph(icon, 72, 46, 52, color) +
+			label(72, 98, ellipsis(w.kind, 13), w.kind.length > 9 ? 16 : 19, C.text, 700) +
+			label(72, 122, ellipsis(w.title, 15), 14, C.muted, 600),
 	);
 }
 
-export function usageKey(p: { name: string; driver: string; badge?: string; remaining?: number; resetsAt?: string; windowTag?: string } | undefined): string {
+export function usageKey(
+	p:
+		| {
+				name: string;
+				driver: string;
+				badge?: string;
+				remaining?: number;
+				resetsAt?: string;
+				windowTag?: string;
+				cycleIndex?: number;
+				cycleCount?: number;
+				stale?: boolean;
+				refreshing?: boolean;
+				tick?: number;
+		  }
+		| undefined,
+): string {
 	if (!p) return svg(frame(C.bg) + borderGauge(0, C.track) + label(72, 80, "—", 22, C.muted));
 	const r = p.remaining;
 	const color = r === undefined ? C.dim : r > 50 ? C.green : r > 20 ? C.amber : C.crimson;
-	const caption =
-		p.windowTag && p.resetsAt
-			? ellipsis(`${p.windowTag} · ${shortReset(p.resetsAt)}`, 18)
+	const hasDots = (p.cycleCount ?? 0) > 1;
+	const rawCaption = p.refreshing
+		? "Refreshing…"
+		: p.windowTag && p.resetsAt
+			? ellipsis(`${p.windowTag} · ${shortReset(p.resetsAt)}`, 16)
 			: p.windowTag
-				? ellipsis(p.windowTag, 18)
+				? ellipsis(p.windowTag, 16)
 				: p.resetsAt
 					? resetLabel(p.resetsAt)
 					: "";
+	const captionFill = p.refreshing ? C.blue : p.stale ? C.amberSoft : C.muted;
+	const dots = hasDots ? miniDotsRow(p.cycleIndex ?? 0, p.cycleCount!, 20) : "";
 	const center =
-		logoMark(p.driver, 72, 50, 44, p.badge) +
-		(r === undefined ? label(72, 102, "n/a", 22, C.muted, 700) : label(72, 104, `${Math.round(r)}%`, 26, C.text, 800)) +
-		(caption ? label(72, 123, caption, 12, C.muted, 500) : "");
+		dots +
+		logoMark(p.driver, 72, hasDots ? 51 : 46, hasDots ? 40 : 44, p.badge) +
+		(r === undefined ? label(72, 99, "n/a", 24, C.muted, 700) : label(72, 101, `${Math.round(r)}%`, 28, C.text, 800)) +
+		(rawCaption ? label(72, 124, rawCaption, 14, captionFill, 600) : "");
+	if (p.refreshing) return svg(frame(C.bg) + tint(C.blue, 0.1) + borderSweep(p.tick ?? 0, C.blue) + center);
 	// Out of quota: the whole key turns red, with a full red border.
 	if (r !== undefined && Math.round(r) <= 0) return svg(frame("#5C0E1C") + borderGauge(1, C.crimson) + center);
 	return svg(frame(C.bg) + borderGauge(r === undefined ? 0 : r / 100, color) + center);
@@ -97,9 +127,27 @@ function ring(color?: string): string {
 	return borderGauge(color ? 1 : 0, color ?? C.track);
 }
 
-/** A faint wash of `color` inside the ring, for keys that are waiting on you. */
-function tint(color: string): string {
-	return `<rect x="10" y="10" width="124" height="124" rx="14" fill="${color}" opacity="0.14"/>`;
+/** A faint wash of `color` inside the ring, for keys that are waiting on you or active. */
+function tint(color: string, opacity = 0.14): string {
+	return `<rect x="10" y="10" width="124" height="124" rx="14" fill="${color}" opacity="${opacity.toFixed(2)}"/>`;
+}
+
+/** Smooth 8-step breathing wave between min and max. */
+function pulse(tick: number, min: number, max: number): number {
+	const t = ((tick % 8) + 8) % 8;
+	return min + (max - min) * (0.5 - 0.5 * Math.cos((t * Math.PI) / 4));
+}
+
+/** An orbiting comet arc along the rounded border for active work or live refresh. */
+function borderSweep(tick: number, color: string, arcFrac = 0.24): string {
+	const x = 6, y = 6, s = 132, rad = 17, sw = 8;
+	const d = `M ${72} ${y} H ${x + s - rad} A ${rad} ${rad} 0 0 1 ${x + s} ${y + rad} V ${y + s - rad} A ${rad} ${rad} 0 0 1 ${x + s - rad} ${y + s} H ${x + rad} A ${rad} ${rad} 0 0 1 ${x} ${y + s - rad} V ${y + rad} A ${rad} ${rad} 0 0 1 ${x + rad} ${y} Z`;
+	const perimeter = 4 * (s - 2 * rad) + 2 * Math.PI * rad;
+	const arc = perimeter * arcFrac;
+	const step = ((tick % 12) + 12) % 12;
+	const offset = -(perimeter * (step / 12));
+	const track = `<path d="${d}" fill="none" stroke="${C.track}" stroke-width="${sw}"/>`;
+	return track + `<path d="${d}" fill="none" stroke="${color}" stroke-width="${sw}" stroke-linecap="round" stroke-dasharray="${arc.toFixed(1)} ${(perimeter - arc).toFixed(1)}" stroke-dashoffset="${offset.toFixed(1)}"/>`;
 }
 
 /** Amber count in the top-right corner, e.g. other projects waiting. Nothing when zero. */
@@ -142,7 +190,7 @@ export function askKey(o: { n: number; header?: string; text?: string; note?: st
 	const top = three ? 64 : 74 - (lines.length - 1) * 10;
 	const size = live ? (three ? 16 : 18) : 14;
 	const text = lines.map((l, i) => label(72, top + i * (three ? 19 : 21), l, size, live ? C.text : C.muted, live ? 700 : 500)).join("");
-	const head = o.header ? label(72, 124, ellipsis(o.header, 16), 12, C.muted, 600) : "";
+	const head = o.header ? label(72, 124, ellipsis(o.header, 14), 14, C.muted, 600) : "";
 	return svg(frame(C.bg) + ring(live ? C.amber : undefined) + numberBadge(o.n, live ? C.amber : C.dim) + text + head);
 }
 
@@ -171,30 +219,49 @@ function label(x: number, y: number, s: string, size: number, fill: string, weig
 
 function dotsRow(index: number, count: number, y: number): string {
 	if (count <= 1) return "";
-	if (count > 8) return label(72, y + 4, `${index + 1}/${count}`, 12, C.muted, 700);
+	if (count > 8) return label(72, y + 4, `${index + 1}/${count}`, 14, C.muted, 700);
 	const gap = 12;
 	const start = 72 - ((count - 1) * gap) / 2;
 	return Array.from({ length: count }, (_, i) => `<circle cx="${start + i * gap}" cy="${y}" r="${i === index ? 4.5 : 3}" fill="${i === index ? C.text : C.dim}"/>`).join("");
 }
 
-/** Provider mark centred at (cx, cy) inside a square of `size`. Codex accounts beyond the first get a number badge. */
+/** Compact cycle-position dots for multi-bucket Usage keys. */
+function miniDotsRow(index: number, count: number, y: number): string {
+	if (count <= 1) return "";
+	if (count > 7) return label(72, y + 4, `${index + 1}/${count}`, 11, C.muted, 700);
+	const gap = 10;
+	const start = 72 - ((count - 1) * gap) / 2;
+	return Array.from({ length: count }, (_, i) => `<circle cx="${start + i * gap}" cy="${y}" r="${i === index ? 3.2 : 2.1}" fill="${i === index ? C.text : "#4A5362"}"/>`).join("");
+}
+
+/** Provider mark centred at (cx, cy). When a badge is given (PRO, PLUS, GEM, 3P, API), sets logo and readable word tag side by side. */
 function logoMark(driver: string, cx: number, cy: number, size: number, badge?: string): string {
-	const key = ({ claudeAgent: "claude", cursor: "cursor", codex: "openai", antigravity: "antigravity" } as Record<string, string>)[driver];
-	let mark: string;
-	if (!key) mark = label(cx, cy + size * 0.3, driver.slice(0, 2).toUpperCase(), size * 0.8, C.text, 800);
-	else {
+	const drawIcon = (icx: number, icy: number, isize: number): string => {
+		const key = ({ claudeAgent: "claude", cursor: "cursor", codex: "openai", antigravity: "antigravity" } as Record<string, string>)[driver];
+		if (!key) return label(icx, icy + isize * 0.3, driver.slice(0, 2).toUpperCase(), isize * 0.8, C.text, 800);
 		const logo = LOGOS[key];
 		const [vx, vy, vw, vh] = logo.vb;
-		const s = size / Math.max(vw, vh);
-		const ox = cx - (vw * s) / 2;
-		const oy = cy - (vh * s) / 2;
-		mark = `<g transform="translate(${ox.toFixed(2)} ${oy.toFixed(2)}) scale(${s.toFixed(5)}) translate(${-vx} ${-vy})" fill="${logo.fill}">${logo.inner}</g>`;
-	}
-	if (!badge) return mark;
-	const bs = Math.max(16, size * 0.42);
-	const bx = cx + size / 2 - bs * 0.55;
-	const by = cy + size / 2 - bs * 0.75;
-	return mark + `<rect x="${bx.toFixed(1)}" y="${by.toFixed(1)}" width="${bs.toFixed(1)}" height="${bs.toFixed(1)}" rx="${(bs / 4).toFixed(1)}" fill="${C.crimson}"/>` + label(bx + bs / 2, by + bs * 0.74, badge, bs * 0.7, C.text, 800);
+		const s = isize / Math.max(vw, vh);
+		const ox = icx - (vw * s) / 2;
+		const oy = icy - (vh * s) / 2;
+		return `<g transform="translate(${ox.toFixed(2)} ${oy.toFixed(2)}) scale(${s.toFixed(5)}) translate(${-vx} ${-vy})" fill="${logo.fill}">${logo.inner}</g>`;
+	};
+	if (!badge) return drawIcon(cx, cy, size);
+	const iconSize = Math.min(38, Math.round(size * 0.82));
+	const bh = 28;
+	const fontSize = badge.length > 4 ? 14 : 16;
+	const bw = Math.min(68, Math.max(30, badge.length * (fontSize * 0.68) + 16));
+	const gap = 7;
+	const totalW = iconSize + gap + bw;
+	const startX = Math.max(15, cx - totalW / 2);
+	const iconCx = startX + iconSize / 2;
+	const bx = startX + iconSize + gap;
+	const by = cy - bh / 2;
+	return (
+		drawIcon(iconCx, cy, iconSize) +
+		`<rect x="${bx.toFixed(1)}" y="${by.toFixed(1)}" width="${bw.toFixed(1)}" height="${bh}" rx="6" fill="${C.crimson}"/>` +
+		label(bx + bw / 2, by + bh * 0.71, badge, fontSize, C.text, 800)
+	);
 }
 
 function glyph(name: string, cx: number, cy: number, size: number, color: string): string {
@@ -294,23 +361,60 @@ function esc(s: string): string {
 
 // ---------- Neo info bar (232×50) ----------
 
-export function infobarImage(i: { online: boolean; tone: "alert" | "working" | "done" | "idle"; line: string; sub?: string; done?: number; total?: number; otherWaiting?: number }): string {
+export function infobarImage(i: { online: boolean; tone: "alert" | "working" | "done" | "idle"; line: string; sub?: string; done?: number; total?: number; otherWaiting?: number; tick?: number }): string {
 	const now = new Date();
 	const time = now.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" }).replace(" ", "").toLowerCase();
 	const day = now.toLocaleDateString("en-US", { weekday: "short", day: "numeric" });
-	const accent = !i.online ? C.dim : i.tone === "alert" ? C.amber : i.tone === "working" ? C.blue : i.tone === "done" ? C.green : C.muted;
-	const bg = i.tone === "alert" && i.online ? "#3A2A0E" : C.bg;
-	const hasBadge = i.online && (i.otherWaiting ?? 0) > 0 && i.tone !== "alert";
+	const tick = i.tick ?? 0;
+	const isAlert = i.online && i.tone === "alert";
+	const isWorking = i.online && i.tone === "working";
+	const accent = !i.online ? C.dim : isAlert ? C.amber : isWorking ? C.blue : i.tone === "done" ? C.green : C.muted;
+	const bg = isAlert ? "#35230A" : i.online ? "#14181E" : "#10141A";
+	const cardBg = isAlert ? "#241706" : C.bgCard;
+	const cardStroke = isAlert ? "#5C3D12" : "#252C36";
+	const hasBadge = i.online && (i.otherWaiting ?? 0) > 0 && !isAlert;
 	const left = (s: string, x: number, y: number, size: number, fill: string, weight = 600) => `<text x="${x}" y="${y}" font-size="${size}" font-weight="${weight}" fill="${fill}">${esc(s)}</text>`;
-	let body = `<circle cx="10" cy="16" r="4.5" fill="${accent}"/>` + left(ellipsis(i.online ? i.line : "T3 offline", hasBadge ? 18 : 22), 20, 21, 15, C.text, 700);
+	const railOp = isAlert || isWorking ? pulse(tick, 0.55, 1) : 0.85;
+	const dotR = isAlert || isWorking ? pulse(tick, 3.8, 4.9) : 4;
+	const halo = isAlert || isWorking ? `<circle cx="17" cy="16" r="${(dotR + 3.2).toFixed(1)}" fill="${accent}" opacity="${pulse(tick, 0.14, 0.34).toFixed(2)}"/>` : "";
+	const titleClipW = hasBadge ? 131 : 154;
+	let body =
+		`<defs><clipPath id="ibTitle"><rect x="11" y="0" width="${titleClipW}" height="28"/></clipPath><clipPath id="ibSub"><rect x="11" y="26" width="154" height="24"/></clipPath></defs>` +
+		`<rect x="3" y="5" width="4" height="40" rx="2" fill="${accent}" opacity="${railOp.toFixed(2)}"/>` +
+		halo +
+		`<circle cx="17" cy="16" r="${dotR.toFixed(1)}" fill="${accent}"/>` +
+		`<g clip-path="url(#ibTitle)">${left(ellipsis(i.online ? i.line : "T3 offline", hasBadge ? 13 : 16), 27, 21, 14, C.text, 700)}</g>`;
 	if (hasBadge) {
-		body += `<rect x="146" y="6" width="18" height="18" rx="4" fill="${C.amber}"/>` + label(155, 19, String(i.otherWaiting), 12, C.bg, 800);
+		body += `<rect x="144" y="6" width="20" height="19" rx="4" fill="${C.amber}"/>` + label(154, 20, String(i.otherWaiting), 13, C.bgDeep, 800);
 	}
 	if (i.online && i.total) {
 		const pct = Math.min(1, (i.done ?? 0) / i.total);
-		body += `<rect x="8" y="31" width="120" height="9" rx="3" fill="${C.track}"/>` + (pct > 0 ? `<rect x="8" y="31" width="${Math.max(6, 120 * pct).toFixed(1)}" height="9" rx="3" fill="${pct >= 1 ? C.green : C.crimson}"/>` : "") + left(`${i.done}/${i.total}`, 134, 40, 12, C.muted, 700);
-	} else if (i.online && i.sub) body += left(ellipsis(i.sub, 24), 20, 41, 12, C.muted, 500);
-	const clock = `<text x="226" y="24" font-size="19" font-weight="800" text-anchor="end" fill="${C.text}">${esc(time)}</text><text x="226" y="41" font-size="11" font-weight="600" text-anchor="end" fill="${C.muted}">${esc(day)}</text>`;
-	const doc = `<svg xmlns="http://www.w3.org/2000/svg" width="232" height="50" viewBox="0 0 232 50" font-family="Segoe UI, Arial, sans-serif"><rect width="232" height="50" fill="${bg}"/>${body}<line x1="170" y1="9" x2="170" y2="41" stroke="${C.track}" stroke-width="1.5"/>${clock}</svg>`;
+		const barW = 110;
+		const fillW = pct > 0 ? Math.max(8, barW * pct) : 0;
+		const fillCol = pct >= 1 ? C.green : isAlert ? C.amber : isWorking ? C.blue : C.crimson;
+		let sheen = "";
+		if (isWorking && fillW > 14) {
+			const sx = 13 + (((tick % 8) / 8) * Math.max(1, fillW - 14));
+			sheen = `<rect x="${sx.toFixed(1)}" y="31" width="14" height="10" rx="3" fill="${C.text}" opacity="0.28"/>`;
+		}
+		body +=
+			`<rect x="13" y="31" width="${barW}" height="10" rx="4" fill="${C.track}"/>` +
+			(fillW > 0 ? `<rect x="13" y="31" width="${fillW.toFixed(1)}" height="10" rx="4" fill="${fillCol}"/>` : "") +
+			sheen +
+			left(`${i.done}/${i.total}`, 129, 41, 13, C.text, 700);
+	} else if (i.online && i.sub) {
+		body += `<g clip-path="url(#ibSub)">${left(ellipsis(i.sub, 20), 13, 39, 13, isAlert ? C.amberSoft : C.muted, 600)}</g>`;
+		if (isWorking) {
+			const sx = 13 + ((tick % 10) / 10) * 116;
+			body += `<rect x="13" y="44" width="150" height="3" rx="1" fill="${C.track}"/><rect x="${sx.toFixed(1)}" y="44" width="34" height="3" rx="1" fill="${C.blue}"/>`;
+		}
+	} else if (!i.online) {
+		body += left("Waiting for T3…", 13, 40, 13, C.muted, 600);
+	}
+	const clock =
+		`<rect x="169" y="4" width="60" height="42" rx="6" fill="${cardBg}" stroke="${cardStroke}" stroke-width="1"/>` +
+		label(199, 23, time, 14, C.text, 800) +
+		label(199, 39, day, 11.5, C.muted, 600);
+	const doc = `<svg xmlns="http://www.w3.org/2000/svg" width="232" height="50" viewBox="0 0 232 50" font-family="Segoe UI, Arial, sans-serif"><rect width="232" height="50" fill="${bg}"/>${body}${clock}</svg>`;
 	return `data:image/svg+xml;charset=utf8,${encodeURIComponent(doc)}`;
 }

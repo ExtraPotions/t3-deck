@@ -1,4 +1,7 @@
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
 const { test } = require("node:test");
 const { loadSource } = require("./test-helpers.cjs");
 
@@ -252,4 +255,53 @@ test("Board classifies waiting kinds consistently, handles mcp-elicitation, retr
 	assert.equal(board.projects(), p1);
 	board.endFrame();
 	assert.notEqual(board.projects(), p1);
+});
+
+test("discoverServerUrl follows env -> pref -> server-runtime.json -> default and refreshProvider merges updates", async () => {
+	const { discoverServerUrl, T3Client } = loadSource("t3client");
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "t3deck-runtime-"));
+	try {
+		const runtimeFile = path.join(dir, "server-runtime.json");
+		fs.writeFileSync(runtimeFile, JSON.stringify({ port: 4123, host: "0.0.0.0" }));
+		assert.equal(discoverServerUrl({ envUrl: "http://127.0.0.1:9999", preferredUrl: "http://127.0.0.1:8888", runtimeFile }), "http://127.0.0.1:9999");
+		assert.equal(discoverServerUrl({ envUrl: "", preferredUrl: "http://127.0.0.1:8888", runtimeFile }), "http://127.0.0.1:8888");
+		assert.equal(discoverServerUrl({ envUrl: "", preferredUrl: "", runtimeFile }), "http://127.0.0.1:4123");
+		fs.writeFileSync(runtimeFile, JSON.stringify({ port: "bad" }));
+		assert.equal(discoverServerUrl({ envUrl: "", preferredUrl: "", runtimeFile }), "http://127.0.0.1:3773");
+		assert.equal(discoverServerUrl({ envUrl: "", preferredUrl: "", runtimeFile: path.join(dir, "missing.json") }), "http://127.0.0.1:3773");
+
+		const c = new T3Client("http://127.0.0.1:3773", {}, () => {});
+		let changes = 0;
+		c.emitChange = () => {
+			changes++;
+		};
+		c.applyConfig({
+			type: "snapshot",
+			config: {
+				providers: [{ instanceId: "codex", driver: "codex", displayName: "Codex Pro", enabled: true, auth: { status: "authenticated" }, usageLimits: { windows: [{ id: "primary", kind: "weekly", label: "Weekly", usedPercent: 98 }] } }],
+			},
+		});
+		const calls = [];
+		c.call = async (tag, payload) => {
+			calls.push({ tag, payload });
+			return {
+				providers: [
+					{
+						instanceId: "codex",
+						driver: "codex",
+						displayName: "Codex Pro",
+						enabled: true,
+						auth: { status: "authenticated" },
+						usageLimits: { checkedAt: new Date().toISOString(), windows: [{ id: "primary", kind: "weekly", label: "Weekly", usedPercent: 50 }] },
+					},
+				],
+			};
+		};
+		await c.refreshProvider("codex");
+		assert.deepEqual(structuredClone(calls), [{ tag: "server.refreshProviders", payload: { instanceId: "codex" } }]);
+		assert.equal(c.providers.get("codex").usageLimits.windows[0].usedPercent, 50);
+		assert.ok(changes >= 2);
+	} finally {
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
 });
