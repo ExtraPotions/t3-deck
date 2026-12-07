@@ -1,8 +1,8 @@
 {
 	"Name": "T3 Deck",
-	"Version": "0.4.0.0",
+	"Version": "0.5.0.0",
 	"Author": "expDARE",
-	"Description": "T3 Code projects, approvals, questions and provider usage.",
+	"Description": "T3 Code controls for Stream Deck: projects, approvals, questions, modes, triage, multi-account quotas, Neo Info Bar & Stream Deck+ dials.",
 	"Category": "T3 Deck",
 	"CategoryIcon": "imgs/category",
 	"Icon": "imgs/plugin",
@@ -16,6 +16,10 @@
 		{
 			"Platform": "windows",
 			"MinimumVersion": "10"
+		},
+		{
+			"Platform": "mac",
+			"MinimumVersion": "13"
 		}
 	],
 	"Nodejs": {
@@ -44,7 +48,8 @@
 			"Icon": "imgs/projectcurrent",
 			"Controllers": ["Keypad"],
 			"SupportedInMultiActions": false,
-			"States": [{ "Image": "imgs/projectcurrent-key", "ShowTitle": false }]
+			"States": [{ "Image": "imgs/projectcurrent-key", "ShowTitle": false }],
+			"PropertyInspectorPath": "ui/project.html"
 		},
 		{
 			"Name": "Progress",
@@ -220,6 +225,54 @@
 					"ShowTitle": false
 				}
 			]
+		},
+		{
+			"Name": "Plan / Default Mode",
+			"UUID": "com.expdare.t3deck.interactionmode",
+			"Icon": "imgs/interactionmode",
+			"Controllers": ["Keypad"],
+			"SupportedInMultiActions": false,
+			"States": [{ "Image": "imgs/interactionmode-key", "ShowTitle": false }]
+		},
+		{
+			"Name": "Approval Mode",
+			"UUID": "com.expdare.t3deck.runtimemode",
+			"Icon": "imgs/runtimemode",
+			"Controllers": ["Keypad"],
+			"SupportedInMultiActions": false,
+			"States": [{ "Image": "imgs/runtimemode-key", "ShowTitle": false }]
+		},
+		{
+			"Name": "Settle / Snooze",
+			"UUID": "com.expdare.t3deck.triage",
+			"Icon": "imgs/triage",
+			"Controllers": ["Keypad"],
+			"SupportedInMultiActions": false,
+			"States": [{ "Image": "imgs/triage-key", "ShowTitle": false }]
+		},
+		{
+			"Name": "Thread Slot",
+			"UUID": "com.expdare.t3deck.thread",
+			"Icon": "imgs/thread",
+			"Controllers": ["Keypad"],
+			"SupportedInMultiActions": false,
+			"States": [{ "Image": "imgs/thread-key", "ShowTitle": false }]
+		},
+		{
+			"Name": "T3 Dial",
+			"UUID": "com.expdare.t3deck.dial",
+			"Icon": "imgs/dial",
+			"Controllers": ["Encoder"],
+			"Encoder": {
+				"layout": "layouts/dial.json",
+				"TriggerDescription": {
+					"Rotate": "Cycle items",
+					"Push": "Open or refresh",
+					"Touch": "Switch mode"
+				}
+			},
+			"SupportedInMultiActions": false,
+			"States": [{ "Image": "imgs/dial-key" }]
 		}
 	]
 }

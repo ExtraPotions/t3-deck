@@ -251,16 +251,34 @@ export class Board {
 		return { ...w, questions: "loading" };
 	}
 
-	/** Providers for the usage and plan keys: Claude, then Codex accounts, then Cursor, then the rest. */
+	/** Providers for the usage and plan keys: Claude, Codex, Cursor, Antigravity, then other agents and hub sources. */
 	providers(): Provider[] {
 		const order = this.client.providerOrder;
-		const list = order.map((id) => this.client.providers.get(id)!).filter((p) => p && p.enabled && p.auth?.status === "authenticated");
-		const rank = (p: Provider) => (p.driver === "claudeAgent" ? 0 : p.driver === "codex" ? 1 : p.driver === "cursor" ? 2 : 3);
-		const primary = (p: Provider) => (p.instanceId === p.driver ? 0 : 1);
+		const base = order.map((id) => this.client.providers.get(id)!).filter((p) => p && p.enabled && p.auth?.status === "authenticated");
+		const hubs = this.client.usageSources ? [...this.client.usageSources.values()].filter((p) => p && p.enabled) : [];
+		const list = [...base, ...hubs];
+		const rank = (p: Provider) =>
+			p.driver === "claudeAgent" ? 0 : p.driver === "codex" ? 1 : p.driver === "cursor" ? 2 : p.driver === "antigravity" ? 3 : 4;
+		const primary = (p: Provider) => (p.instanceId === p.driver ? 0 : p.instanceId.startsWith("hub:") ? 2 : 1);
 		return list
 			.map((p, i) => ({ p, i }))
 			.sort((a, b) => rank(a.p) - rank(b.p) || primary(a.p) - primary(b.p) || a.i - b.i)
 			.map((x) => x.p);
+	}
+
+	/** Open listed threads across all projects, ordered by urgency (waiting -> working -> most recently updated). */
+	activeThreads(): { thread: ThreadShell; projectTitle: string; phase: Phase }[] {
+		const out: { thread: ThreadShell; projectTitle: string; phase: Phase; rank: number; updated: number }[] = [];
+		for (const info of this.projects()) {
+			for (const t of info.threads) {
+				const phase = this.phaseOf(t);
+				const rank = phase === "approval" || phase === "input" ? 0 : phase === "working" ? 1 : 2;
+				out.push({ thread: t, projectTitle: info.project.title, phase, rank, updated: Date.parse(t.updatedAt) || 0 });
+			}
+		}
+		return out
+			.sort((a, b) => a.rank - b.rank || b.updated - a.updated)
+			.map(({ thread, projectTitle, phase }) => ({ thread, projectTitle, phase }));
 	}
 
 	private oldestWaiting(match: (r: PendingRequest) => boolean): Waiting | undefined {

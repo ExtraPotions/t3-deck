@@ -6,6 +6,6 @@
 
 In Stream Deck, open Preferences → Devices, select the Neo, and choose Set Screensaver. Import [t3-deck-neo.gif](t3-deck-neo.gif) and choose **Set Animation**. The Sleep After setting controls when it starts automatically.
 
-Open [preview.html](preview.html) to preview the animation with play/pause controls. The [crop preview](neo-crop-preview.png) shows the artwork aligned with the Neo's keys and info bar.
+Open [preview.html](preview.html) to preview the animation with play/pause controls.
 
 To regenerate the files, install Pillow in your Python environment and run `python tools/build-screensaver.py` from the repository root.

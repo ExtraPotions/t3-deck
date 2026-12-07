@@ -313,7 +313,7 @@ test("UsageAction separates Codex Pro and Codex Plus buckets and pins Antigravit
 	const board = new Board(client, () => {});
 	// Board.providers() orders Codex Pro ("codex") ahead of Codex Plus ("codex_plus").
 	assert.deepEqual(
-		board.providers().map((p) => p.instanceId),
+		structuredClone(board.providers().map((p) => p.instanceId)),
 		["claudeAgent", "codex", "codex_plus", "antigravity"],
 	);
 
@@ -795,4 +795,260 @@ test("ui/usage.html populates providers and buckets, preserves driver pin, updat
 	selectEl.value = "";
 	selectEl.listeners.get("change")();
 	assert.deepEqual(sent.at(-1), { event: "setSettings", context: "pi-ctx", payload: { provider: "", window: "" } });
+});
+
+test("InteractionMode, RuntimeMode, Triage, ThreadSlot, DeckDial, ForceStop, Multi-Question Ask, Pinned Project, and Keycap Badges", async () => {
+	let fakeNow = Date.now();
+	const FakeDate = class extends Date {
+		static now() {
+			return fakeNow;
+		}
+	};
+	const piSent = [];
+	const sdk = {
+		logger: { warn: () => {}, info: () => {} },
+		ui: { sendToPropertyInspector: async (msg) => piSent.push(msg) },
+	};
+	const actions = loadSource(
+		"actions",
+		{
+			"@elgato/streamdeck": { __esModule: true, default: sdk, action: () => (type) => type, SingletonAction: class {} },
+			"./render": {
+				modeKey: (kind, val, sub) => ({ kind, val, sub }),
+				triageKey: (t) => t,
+				threadKey: (t) => t,
+				projectKey: (p) => p,
+				askKey: (o, n) => ({ o, n }),
+				stopKey: (w) => ({ w }),
+				usageKey: (p) => p,
+				dialStripImage: (d) => JSON.stringify(d),
+			},
+		},
+		{ Date: FakeDate },
+	);
+	const { Board } = loadSource("board");
+	const calls = [];
+	const opened = [];
+	const client = {
+		state: "online",
+		projects: new Map([
+			["p1", { id: "p1", title: "Alpha", workspaceRoot: "E:\\A", archivedAt: null }],
+			["p2", { id: "p2", title: "Beta", workspaceRoot: "E:\\B", archivedAt: null }],
+		]),
+		threads: new Map([
+			[
+				"t1",
+				{
+					id: "t1",
+					projectId: "p1",
+					title: "Main task",
+					status: "running",
+					activityRunStatus: "running",
+					activeRunId: "run-1",
+					interactionMode: "default",
+					runtimeMode: "approval-required",
+					pendingRuntimeRequest: { id: "q-multi", kind: "user_input", createdAt: "2026-12-06T00:00:00Z" },
+					updatedAt: "2026-12-06T01:00:00Z",
+					archivedAt: null,
+					settledOverride: null,
+					snoozedUntil: null,
+					lineage: { relationshipToParent: null },
+				},
+			],
+			[
+				"t2",
+				{
+					id: "t2",
+					projectId: "p2",
+					title: "Second task",
+					status: "completed",
+					activityRunStatus: null,
+					activeRunId: null,
+					pendingRuntimeRequest: null,
+					updatedAt: "2026-12-06T02:00:00Z",
+					archivedAt: null,
+					settledOverride: null,
+					snoozedUntil: null,
+					lineage: { relationshipToParent: null },
+				},
+			],
+		]),
+		providerOrder: ["codex"],
+		providers: new Map([
+			[
+				"codex",
+				{
+					instanceId: "codex",
+					driver: "codex",
+					displayName: "Codex #️⃣1️⃣",
+					enabled: true,
+					auth: { status: "authenticated" },
+					usageLimits: { windows: [{ id: "primary", kind: "weekly", label: "Weekly", usedPercent: 98 }] },
+				},
+			],
+		]),
+		followedPlans: new Map(),
+		getQuestions: async () => [
+			{ id: "q1", header: "Color", question: "Color?", options: [{ label: "Red" }, { label: "Blue" }] },
+			{ id: "q2", header: "Size", question: "Size?", options: [{ label: "Small" }, { label: "Large" }] },
+		],
+		dispatch: async (cmd) => calls.push(cmd),
+		forceStopThread: async (tid, rid) => calls.push({ forceStop: true, tid, rid }),
+		setInteractionMode: async (tid, mode) => {
+			calls.push({ interactionMode: mode, tid });
+			client.threads.get(tid).interactionMode = mode;
+		},
+		setRuntimeMode: async (tid, mode) => {
+			calls.push({ runtimeMode: mode, tid });
+			client.threads.get(tid).runtimeMode = mode;
+		},
+		settleThread: async (tid, settled) => {
+			calls.push({ settled, tid });
+			client.threads.get(tid).settledOverride = settled ? "settled" : null;
+		},
+		snoozeThread: async (tid, mins) => {
+			calls.push({ snoozeMins: mins, tid });
+		},
+		refreshProvider: async (id) => calls.push({ refreshProvider: id }),
+		openThread: async (tid) => opened.push(tid),
+		focusApp: async () => opened.push("focus"),
+	};
+
+	const board = new Board(client, () => {});
+	const ctx = { client, board, holdMs: 15, refresh: () => {} };
+
+	// Keycap emoji name "Codex #️⃣1️⃣" resolves badge "1".
+	const usage = new actions.UsageAction(ctx);
+	const kU = makeKey("u1");
+	usage.actions = [kU];
+	usage.render();
+	assert.equal(kU.images.at(-1).badge, "1");
+
+	// InteractionMode toggles default -> plan.
+	const im = new actions.InteractionModeAction(ctx);
+	const kIm = makeKey("im1");
+	im.actions = [kIm];
+	im.render();
+	assert.equal(kIm.images.at(-1).val, "default");
+	await im.onKeyDown({ action: kIm });
+	assert.equal(calls.at(-1).interactionMode, "plan");
+
+	// RuntimeMode cycles approval-required -> auto-accept-edits.
+	const rm = new actions.RuntimeModeAction(ctx);
+	const kRm = makeKey("rm1");
+	rm.actions = [kRm];
+	rm.render();
+	assert.equal(kRm.images.at(-1).val, "approval-required");
+	await rm.onKeyDown({ action: kRm });
+	assert.equal(calls.at(-1).runtimeMode, "auto-accept-edits");
+
+	// Triage short tap settles, long press snoozes 60m.
+	const tr = new actions.TriageAction(ctx);
+	const kTr = makeKey("tr1");
+	tr.actions = [kTr];
+	tr.render();
+	tr.onKeyDown({ action: kTr });
+	await new Promise((r) => setTimeout(r, 35));
+	tr.onKeyUp({ action: kTr });
+	assert.equal(calls.at(-1).snoozeMins, 60);
+
+	tr.onKeyDown({ action: kTr });
+	tr.onKeyUp({ action: kTr });
+	await new Promise(setImmediate);
+	assert.equal(calls.at(-1).settled, true);
+	client.threads.get("t1").settledOverride = null;
+
+	// ThreadSlot renders top threads in urgency order and opens exact thread.
+	const ts = new actions.ThreadSlotAction(ctx);
+	const kT1 = makeKey("ts1", 0, 0);
+	const kT2 = makeKey("ts2", 0, 1);
+	ts.actions = [kT1, kT2];
+	ts.render();
+	assert.equal(kT1.images.at(-1).title, "Main task");
+	assert.equal(kT2.images.at(-1).title, "Second task");
+	await ts.onKeyDown({ action: kT2 });
+	assert.equal(opened.at(-1), "t2");
+
+	// Pinned CurrentProject opens pinned project even when another project is active.
+	const cp = new actions.CurrentProjectAction(ctx);
+	const kCp = makeKey("cp1");
+	cp.actions = [kCp];
+	cp.onWillAppear({ action: kCp, payload: { settings: { project: "p1" } } });
+	cp.render();
+	assert.equal(kCp.images.at(-1).title, "Alpha");
+	cp.onSendToPlugin({ payload: { event: "getProjects" } });
+	assert.equal(piSent.at(-1).projects.length, 2);
+	await cp.onKeyDown({ action: kCp });
+	assert.equal(opened.at(-1), "t1");
+
+	// StopAction long-press escalates to forceStopThread.
+	const stop = new actions.StopAction(ctx);
+	const kSt = makeKey("st1");
+	stop.actions = [kSt];
+	stop.render();
+	await stop.onKeyDown({ action: kSt });
+	await new Promise((r) => setTimeout(r, 35));
+	stop.onKeyUp({ action: kSt });
+	assert.ok(calls.some((c) => c.forceStop && c.tid === "t1" && c.rid === "run-1"));
+
+	// Multi-question AskAction steps Q1/2 -> Q2/2 and submits combined answers.
+	const ask = new actions.AskAction(ctx);
+	const kA1 = makeKey("a1", 0, 0);
+	const kA2 = makeKey("a2", 0, 1);
+	ask.actions = [kA1, kA2];
+	ask.render();
+	await new Promise(setImmediate);
+	ask.render();
+	assert.equal(kA1.images.at(-1).o.header, "1/2 Color");
+	fakeNow += 2_000;
+	await ask.onKeyDown({ action: kA1 }); // picks "Red" for q1
+	ask.render();
+	assert.equal(kA2.images.at(-1).o.header, "2/2 Size");
+	await ask.onKeyDown({ action: kA2 }); // picks "Large" for q2 -> submits both!
+	const resp = calls.find((c) => c.type === "runtime-request.respond");
+	assert.deepEqual(structuredClone(resp.answers), { q1: "Red", q2: "Large" });
+
+	// Stream Deck+ DeckDialAction rotates, presses, and switches modes on touch tap.
+	const dial = new actions.DeckDialAction(ctx);
+	const dFeedback = [];
+	const dKey = {
+		id: "dial-1",
+		setFeedbackLayout: async () => {},
+		setFeedback: async (f) => dFeedback.push(JSON.parse(f.canvas)),
+		setSettings: async () => {},
+		showOk: async () => {},
+		showAlert: async () => {},
+	};
+	dial.actions = [dKey];
+	await dial.onWillAppear({ action: dKey, payload: { settings: {} } });
+	dial.render();
+	assert.equal(dFeedback.at(-1).mode, "Project");
+	dial.onTouchTap({ action: dKey });
+	dial.render();
+	assert.equal(dFeedback.at(-1).mode, "Usage");
+	await dial.onDialDown({ action: dKey });
+	assert.ok(calls.some((c) => c.refreshProvider === "codex"));
+	dial.onTouchTap({ action: dKey });
+	dial.render();
+	assert.equal(dFeedback.at(-1).mode, "Queue");
+});
+
+test("render.ts supports all new provider logos, safe iconUrl, modeKey, triageKey, threadKey, and dialStripImage", () => {
+	const render = loadSource("render");
+	const decode = (uri) => decodeURIComponent(uri.replace(/^data:image\/svg\+xml;charset=utf8,/, ""));
+	const svgs = [
+		...["opencode", "acpRegistry", "kiro", "grok", "muse", "pi", "fx"].map((driver) => render.usageKey({ name: driver, driver, remaining: 50 })),
+		render.usageKey({ name: "Custom", driver: "customAgent", iconUrl: "https://example.com/icon.png", remaining: 80 }),
+		render.modeKey("interaction", "plan", "T3 Deck"),
+		render.modeKey("runtime", "full-access", "T3 Deck"),
+		render.triageKey({ settled: false, snoozed: true, title: "Main task" }),
+		render.threadKey({ title: "Fix bug", project: "T3 Deck", phase: "working", index: 0, tick: 2 }),
+		render.dialStripImage({ online: true, mode: "Usage", title: "Codex Plus", value: "64% · 7d", pct: 64, badge: "PLUS" }),
+	];
+	for (const uri of svgs) {
+		const xml = decode(uri);
+		assert.match(xml, /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg"[^>]*>.*<\/svg>$/);
+	}
+	assert.match(decode(svgs[7]), /<image href="https:\/\/example\.com\/icon\.png"/);
+	assert.match(decode(svgs.at(-1)), /width="200" height="100"/);
 });
