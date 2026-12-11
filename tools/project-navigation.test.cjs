@@ -384,3 +384,34 @@ test("AskAction overflow/fallback keys deep-link to waiting thread and fall back
 	await key.onKeyDown({ action: keyAction });
 	assert.equal(s.focusCalls.length, 1);
 });
+
+test("pressing Current Project on a fallback makes it both the live and the saved selection", async () => {
+	const s = setup();
+	const saved = { currentProjectId: "hidden", selectProject: async function (id) { this.currentProjectId = id; } };
+	s.ctx.preferences = saved;
+	s.ctx.board = s.board = new (loadSource("board").Board)(s.client, () => {}, saved);
+	const shown = s.board.current().project.id;
+	assert.equal(saved.currentProjectId, "hidden");
+	await new s.actions.CurrentProjectAction(s.ctx).onKeyDown(s.event);
+	assert.deepEqual(s.calls, [shown]);
+	assert.equal(saved.currentProjectId, shown);
+	s.client.projects.set("hidden", { id: "hidden", title: "Hidden" });
+	s.client.threads.set("h", { id: "h", projectId: "hidden", updatedAt: "2026-11-16T00:00:00Z", lineage: {} });
+	assert.equal(s.board.current().project.id, shown);
+});
+
+test("a hidden selection is logged once, and again only after it has been listed", () => {
+	const s = setup();
+	const logs = [];
+	const board = new (loadSource("board").Board)(s.client, () => {}, { currentProjectId: "b", selectProject: async () => {} });
+	board.debug = (m) => logs.push(m);
+	const thread = s.client.threads.get("b");
+	s.client.threads.delete("b");
+	for (let i = 0; i < 5; i++) board.current();
+	assert.equal(logs.length, 1);
+	s.client.threads.set("b", thread);
+	assert.equal(board.current().project.id, "b");
+	s.client.threads.delete("b");
+	for (let i = 0; i < 5; i++) board.current();
+	assert.equal(logs.length, 2);
+});
