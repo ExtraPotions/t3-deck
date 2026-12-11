@@ -23,6 +23,7 @@ type FrameCache = {
 
 export class Board {
 	private currentProjectId: string | undefined;
+	private unlistedLogged: string | undefined;
 	debug?: (m: string) => void;
 	private questions = new Map<string, QuestionEntry>();
 	private frame: FrameCache | undefined;
@@ -90,6 +91,7 @@ export class Board {
 		const list = this.projects();
 		const cur = list.find((p) => p.project.id === this.currentProjectId);
 		if (cur) {
+			this.unlistedLogged = undefined;
 			if (this.frame) {
 				this.frame.current = cur;
 				this.frame.hasCurrent = true;
@@ -102,7 +104,8 @@ export class Board {
 		if (!this.currentProjectId && fallback) {
 			this.currentProjectId = fallback.project.id;
 			void this.preferences?.selectProject(fallback.project.id).catch(() => this.debug?.("Could not save initial project selection"));
-		} else if (this.currentProjectId) {
+		} else if (this.currentProjectId && this.unlistedLogged !== this.currentProjectId) {
+			this.unlistedLogged = this.currentProjectId;
 			this.debug?.(`current project not listed: ${this.currentProjectId.slice(0, 10)} among ${list.map((p) => p.project.id.slice(0, 10)).join(",")} (threads ${this.client.threads.size})`);
 		}
 		if (this.frame) {

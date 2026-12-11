@@ -144,12 +144,8 @@ export class CurrentProjectAction extends SlotAction {
 		const pin = this.pinnedProject.get(ev.action.id);
 		const projectId = pin || this.ctx.board.current()?.project.id;
 		if (projectId) {
-			try {
-				if (pin) await this.ctx.board.selectProject(projectId);
-				else void this.ctx.preferences?.selectProject(projectId).catch(() => streamDeck.logger.warn("Could not save selected project"));
-			} catch {
-				streamDeck.logger.warn("Could not save selected project");
-			}
+			// Opening a fallback makes it the live selection too, so the saved and shown project stay the same.
+			void this.ctx.board.selectProject(projectId).catch(() => streamDeck.logger.warn("Could not save selected project"));
 		}
 		this.ctx.refresh();
 		await openSelectedProject(this.ctx, ev, projectId);
