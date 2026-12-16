@@ -956,6 +956,21 @@ test("InteractionMode, RuntimeMode, Triage, ThreadSlot, DeckDial, ForceStop, Mul
 	tr.onKeyUp({ action: kTr });
 	await new Promise(setImmediate);
 	assert.equal(calls.at(-1).settled, true);
+
+	// Settling hides Alpha, so the deck shows Beta as a fallback: thread-changing keys alert and leave Beta's thread alone.
+	const callsBefore = calls.length;
+	const alertsBefore = kIm.alertCount() + kRm.alertCount() + kTr.alertCount();
+	await im.onKeyDown({ action: kIm });
+	await rm.onKeyDown({ action: kRm });
+	tr.onKeyDown({ action: kTr });
+	tr.onKeyUp({ action: kTr });
+	await new Promise(setImmediate);
+	tr.onKeyDown({ action: kTr });
+	await new Promise((r) => setTimeout(r, 35));
+	tr.onKeyUp({ action: kTr });
+	assert.equal(board.current().project.id, "p2");
+	assert.equal(calls.length, callsBefore);
+	assert.equal(kIm.alertCount() + kRm.alertCount() + kTr.alertCount(), alertsBefore + 4);
 	client.threads.get("t1").settledOverride = null;
 
 	// ThreadSlot renders top threads in urgency order and opens exact thread.

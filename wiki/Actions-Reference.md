@@ -39,6 +39,8 @@ Decision and question keys enforce four guards so accidental or stale presses ne
 | **Approval Mode** | Tap | Cycles the active thread's runtime permission mode (`thread.runtime-mode.set`): **Ask** (`approval-required`) → **Edits** (`auto-accept-edits`) → **Auto** (`auto`) → **Full** (`full-access`). |
 | **Settle / Snooze** | Tap / Hold | **Short tap:** Settles or reopens the active thread (`thread.settle` / `thread.unsettle`). **Hold (~600 ms):** Snoozes the thread for 1 hour or wakes a snoozed thread (`thread.snooze` / `thread.unsnooze`). |
 
+These keys, and **Stop Turn**, act only on a thread in the selected project. While that project is hidden (for example after settling its last open thread) and the deck shows another project in its place, they stay blank and a press shows an alert. Reopen a settled thread in T3 Code.
+
 ## Quotas, Displays & Dials
 
 | Action | Controller | Gesture | Behaviour |
