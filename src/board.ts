@@ -165,6 +165,13 @@ export class Board {
 			.sort((a, b) => a.r - b.r || b.u - a.u)[0]?.t;
 	}
 
+	/** The chosen project's active thread; undefined while the deck shows a fallback project. Keys that change a thread use this. */
+	chosenActiveThread(): ThreadShell | undefined {
+		const cur = this.current();
+		if (!cur || cur.project.id !== this.currentProjectId) return undefined;
+		return this.activeThread();
+	}
+
 	phaseOf(t: ThreadShell): Phase {
 		const own = waitingKind(t.pendingRuntimeRequest);
 		if (own) return own;

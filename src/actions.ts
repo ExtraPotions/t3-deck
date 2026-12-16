@@ -688,7 +688,7 @@ export class StopAction extends SlotAction {
 	}
 
 	protected draw(_i: number, a: KeyAction): string {
-		const t = this.ctx.board.activeThread();
+		const t = this.ctx.board.chosenActiveThread();
 		const phase = t ? this.ctx.board.phaseOf(t) : undefined;
 		const active = !!t && !!t.activeRunId && (phase === "working" || phase === "approval" || phase === "input");
 		if (active && t?.activeRunId) this.shown.set(a.id, { threadId: t.id, runId: t.activeRunId });
@@ -697,7 +697,7 @@ export class StopAction extends SlotAction {
 	}
 
 	override async onKeyDown(ev: KeyDownEvent): Promise<void> {
-		const t = this.ctx.board.activeThread();
+		const t = this.ctx.board.chosenActiveThread();
 		const shown = this.shown.get(ev.action.id);
 		if (!t?.activeRunId || shown?.threadId !== t.id || shown?.runId !== t.activeRunId) {
 			this.ctx.refresh();
@@ -752,13 +752,13 @@ export class StopAction extends SlotAction {
 @action({ UUID: "com.expdare.t3deck.interactionmode" })
 export class InteractionModeAction extends SlotAction {
 	protected draw(): string {
-		const t = this.ctx.board.activeThread();
+		const t = this.ctx.board.chosenActiveThread();
 		if (!t) return modeKey("interaction", undefined);
 		return modeKey("interaction", t.interactionMode ?? "default", t.title);
 	}
 
 	override async onKeyDown(ev: KeyDownEvent): Promise<void> {
-		const t = this.ctx.board.activeThread();
+		const t = this.ctx.board.chosenActiveThread();
 		if (!t) return ev.action.showAlert();
 		const next = t.interactionMode === "plan" ? "default" : "plan";
 		try {
@@ -780,13 +780,13 @@ const RUNTIME_MODES: RuntimeMode[] = ["approval-required", "auto-accept-edits", 
 @action({ UUID: "com.expdare.t3deck.runtimemode" })
 export class RuntimeModeAction extends SlotAction {
 	protected draw(): string {
-		const t = this.ctx.board.activeThread();
+		const t = this.ctx.board.chosenActiveThread();
 		if (!t) return modeKey("runtime", undefined);
 		return modeKey("runtime", t.runtimeMode ?? "approval-required", t.title);
 	}
 
 	override async onKeyDown(ev: KeyDownEvent): Promise<void> {
-		const t = this.ctx.board.activeThread();
+		const t = this.ctx.board.chosenActiveThread();
 		if (!t) return ev.action.showAlert();
 		const curIdx = RUNTIME_MODES.indexOf(t.runtimeMode ?? "approval-required");
 		const next = RUNTIME_MODES[(curIdx + 1) % RUNTIME_MODES.length];
@@ -818,7 +818,7 @@ export class TriageAction extends SlotAction {
 	}
 
 	protected draw(): string {
-		const t = this.ctx.board.activeThread();
+		const t = this.ctx.board.chosenActiveThread();
 		if (!t) return triageKey(undefined);
 		const snoozed = !!t.snoozedUntil && Date.parse(t.snoozedUntil) > Date.now();
 		return triageKey({ settled: t.settledOverride === "settled", snoozed, title: t.title });
@@ -850,7 +850,7 @@ export class TriageAction extends SlotAction {
 	}
 
 	private async toggleSettle(key: KeyAction): Promise<void> {
-		const t = this.ctx.board.activeThread();
+		const t = this.ctx.board.chosenActiveThread();
 		const keyAction = key as unknown as Partial<KeyAction>;
 		if (!t) return void keyAction.showAlert?.();
 		const nextSettled = t.settledOverride !== "settled";
@@ -867,7 +867,7 @@ export class TriageAction extends SlotAction {
 	}
 
 	private async toggleSnooze(key: KeyAction): Promise<void> {
-		const t = this.ctx.board.activeThread();
+		const t = this.ctx.board.chosenActiveThread();
 		const keyAction = key as unknown as Partial<KeyAction>;
 		if (!t) return void keyAction.showAlert?.();
 		const isSnoozed = !!t.snoozedUntil && Date.parse(t.snoozedUntil) > Date.now();
