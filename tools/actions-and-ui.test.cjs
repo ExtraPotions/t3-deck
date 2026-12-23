@@ -643,6 +643,12 @@ test("InfobarAction includes otherWaiting badge when idle/working and hides it d
 	bar.render();
 	assert.equal(rendered.at(-1).tone, "working");
 	assert.equal(rendered.at(-1).otherWaiting, 1);
+	assert.equal(rendered.at(-1).sub, "Beta needs you");
+
+	client.threads.get("tb").pendingRuntimeRequest = null;
+	bar.render();
+	assert.equal(rendered.at(-1).sub, "Working · Alpha");
+	client.threads.get("tb").pendingRuntimeRequest = { id: "rb", kind: "command", createdAt: "2026-11-17T00:00:00Z" };
 
 	client.threads.get("ta").pendingRuntimeRequest = { id: "ra", kind: "permission", createdAt: "2026-11-17T00:01:00Z" };
 	bar.render();
@@ -915,7 +921,7 @@ test("InteractionMode, RuntimeMode, Triage, ThreadSlot, DeckDial, ForceStop, Mul
 	};
 
 	const board = new Board(client, () => {});
-	const ctx = { client, board, holdMs: 15, refresh: () => {} };
+	const ctx = { client, board, holdMs: 15, undoGraceMs: 40, refresh: () => {} };
 
 	// Keycap emoji name "Codex #️⃣1️⃣" resolves badge "1".
 	const usage = new actions.UsageAction(ctx);
@@ -957,6 +963,21 @@ test("InteractionMode, RuntimeMode, Triage, ThreadSlot, DeckDial, ForceStop, Mul
 	await new Promise(setImmediate);
 	assert.equal(calls.at(-1).settled, true);
 
+	// For the undo grace period the settled thread stays on the key, so a second tap reopens that same thread.
+	assert.equal(board.current().project.id, "p1");
+	tr.render();
+	tr.onKeyDown({ action: kTr });
+	tr.onKeyUp({ action: kTr });
+	await new Promise(setImmediate);
+	assert.deepEqual(calls.at(-1), { settled: false, tid: "t1" });
+
+	// Settle again and let the grace period run out.
+	tr.onKeyDown({ action: kTr });
+	tr.onKeyUp({ action: kTr });
+	await new Promise(setImmediate);
+	assert.equal(calls.at(-1).settled, true);
+	await new Promise((r) => setTimeout(r, 120));
+
 	// Settling hides Alpha, so the deck shows Beta as a fallback: thread-changing keys alert and leave Beta's thread alone.
 	const callsBefore = calls.length;
 	const alertsBefore = kIm.alertCount() + kRm.alertCount() + kTr.alertCount();
@@ -983,6 +1004,7 @@ test("InteractionMode, RuntimeMode, Triage, ThreadSlot, DeckDial, ForceStop, Mul
 	assert.equal(kT2.images.at(-1).title, "Second task");
 	await ts.onKeyDown({ action: kT2 });
 	assert.equal(opened.at(-1), "t2");
+	assert.equal(kT2.okCount(), 1);
 
 	// Pinned CurrentProject opens pinned project even when another project is active.
 	const cp = new actions.CurrentProjectAction(ctx);
