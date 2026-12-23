@@ -13,7 +13,7 @@
     "watch": "rollup -c -w --watch.onEnd=\"node tools/reload-plugin.cjs\""
   },
   "dependencies": {
-    "@elgato/streamdeck": "^3.0.4"
+    "@elgato/streamdeck": "^3.0.8"
   },
   "devDependencies": {
     "@elgato/cli": "^1.10.4",
