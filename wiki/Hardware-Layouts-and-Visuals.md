@@ -36,7 +36,7 @@ Place up to 4 **T3 Dial** (`Encoder`) actions along the touch strip (`200×100` 
 
 ## Revamped Info Bar & Live Animations
 
-- **232×50 Info Bar:** Features a phase-coloured left status rail, halo beacon, clipped title/subtitle, todo progress bar with animated working sheen (or blue scanner rail when working without todos), amber other-projects waiting count badge, and a framed clock card.
+- **232×50 Info Bar:** Features a phase-coloured left status rail, halo beacon, clipped title/subtitle, todo progress bar with animated working sheen (or blue scanner rail when working without todos), amber other-projects waiting count badge (the subtitle then names the first waiting project), and a framed clock card.
 - **Demand-driven animations:** A 400 ms animation loop runs **only** while an agent is working, an approval/question is waiting, or a Usage key is refreshing. When idle, T3 Deck drops back to a calm 15 s clock refresh with zero unnecessary key redraws.
 
 ## Stream Deck Neo Standby Screensaver

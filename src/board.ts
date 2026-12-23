@@ -27,6 +27,7 @@ export class Board {
 	debug?: (m: string) => void;
 	private questions = new Map<string, QuestionEntry>();
 	private frame: FrameCache | undefined;
+	private keepVisible = new Map<string, number>();
 
 	constructor(
 		private readonly client: T3Client,
@@ -38,6 +39,16 @@ export class Board {
 
 	get online(): boolean {
 		return this.client.state === "online";
+	}
+
+	/** Keeps a just-settled or just-snoozed thread on the deck for `ms`, so the same key can undo it. */
+	keepVisibleFor(threadId: string, ms: number): void {
+		this.keepVisible.set(threadId, Date.now() + ms);
+		const timer = setTimeout(() => {
+			if ((this.keepVisible.get(threadId) ?? 0) <= Date.now()) this.keepVisible.delete(threadId);
+			this.changed();
+		}, ms + 50);
+		timer.unref?.();
 	}
 
 	/** Caches repeated reads within a single render pass so every key sees one snapshot. */
@@ -69,7 +80,7 @@ export class Board {
 		const all = [...this.client.threads.values()].filter((t) => !t.archivedAt && !t.deletedAt);
 		const byProject = new Map<string, ProjectInfo>();
 		for (const t of all) {
-			if (!isListed(t) || isHidden(t, now)) continue;
+			if (!isListed(t) || (isHidden(t, now) && !((this.keepVisible.get(t.id) ?? 0) > now))) continue;
 			const project = this.client.projects.get(t.projectId);
 			if (!project || project.archivedAt) continue;
 			const info = byProject.get(t.projectId) ?? { project, threads: [], needsYou: false, lastActive: 0 };

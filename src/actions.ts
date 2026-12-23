@@ -16,11 +16,11 @@ import streamDeck, {
 
 import type { Board } from "./board";
 import { answerKey, askKey, dialStripImage, focusKey, infobarImage, modeKey, needsYouKey, offlineKey, planKey, progressKey, projectKey, stopKey, threadKey, triageKey, usageKey } from "./render";
-import type { Provider, RuntimeMode, T3Client, UsageWindow } from "./t3client";
+import type { Provider, RuntimeMode, T3Client, ThreadShell, UsageWindow } from "./t3client";
 import type { Preferences } from "./preferences";
 
 type KeyAction = SdKeyAction<JsonObject>;
-export type Ctx = { client: T3Client; board: Board; refresh: () => void; preferences?: Preferences; tick?: () => number; holdMs?: number };
+export type Ctx = { client: T3Client; board: Board; refresh: () => void; preferences?: Preferences; tick?: () => number; holdMs?: number; undoGraceMs?: number };
 
 /** Skips setImage calls whose picture has not changed. */
 class ImageCache {
@@ -803,23 +803,34 @@ export class RuntimeModeAction extends SlotAction {
 	}
 }
 
+/** How long a just-settled or just-snoozed thread stays on the key so a second press can undo it. */
+const UNDO_GRACE_MS = 10_000;
+
 /** Active thread triage: short tap settles/reopens; long press (~600 ms) snoozes 1 h / wakes. */
 @action({ UUID: "com.expdare.t3deck.triage" })
 export class TriageAction extends SlotAction {
 	private holdTimers = new Map<string, NodeJS.Timeout>();
 	private holdFired = new Set<string>();
+	private pressedAt = new Map<string, number>();
+	private shown = new Map<string, string>();
 
 	override onWillDisappear(ev: WillDisappearEvent): void {
 		const timer = this.holdTimers.get(ev.action.id);
 		if (timer) clearTimeout(timer);
 		this.holdTimers.delete(ev.action.id);
 		this.holdFired.delete(ev.action.id);
+		this.pressedAt.delete(ev.action.id);
+		this.shown.delete(ev.action.id);
 		super.onWillDisappear(ev);
 	}
 
-	protected draw(): string {
+	protected draw(_i: number, a: KeyAction): string {
 		const t = this.ctx.board.chosenActiveThread();
-		if (!t) return triageKey(undefined);
+		if (!t) {
+			this.shown.delete(a.id);
+			return triageKey(undefined);
+		}
+		this.shown.set(a.id, t.id);
 		const snoozed = !!t.snoozedUntil && Date.parse(t.snoozedUntil) > Date.now();
 		return triageKey({ settled: t.settledOverride === "settled", snoozed, title: t.title });
 	}
@@ -829,6 +840,7 @@ export class TriageAction extends SlotAction {
 		const existing = this.holdTimers.get(id);
 		if (existing) clearTimeout(existing);
 		this.holdFired.delete(id);
+		this.pressedAt.set(id, Date.now());
 		const timer = setTimeout(() => {
 			this.holdTimers.delete(id);
 			this.holdFired.add(id);
@@ -845,17 +857,30 @@ export class TriageAction extends SlotAction {
 			clearTimeout(timer);
 			this.holdTimers.delete(id);
 		}
+		const down = this.pressedAt.get(id);
+		this.pressedAt.delete(id);
 		if (this.holdFired.delete(id)) return;
+		streamDeck.logger.info(`triage tap (${down === undefined ? "no key down" : `${Date.now() - down} ms`})`);
 		void this.toggleSettle(ev.action as unknown as KeyAction);
 	}
 
-	private async toggleSettle(key: KeyAction): Promise<void> {
+	/** The thread this key is showing, if it is still the selected project's active thread. */
+	private target(key: KeyAction): ThreadShell | undefined {
 		const t = this.ctx.board.chosenActiveThread();
+		return t && this.shown.get(key.id) === t.id ? t : undefined;
+	}
+
+	private async toggleSettle(key: KeyAction): Promise<void> {
+		const t = this.target(key);
 		const keyAction = key as unknown as Partial<KeyAction>;
-		if (!t) return void keyAction.showAlert?.();
+		if (!t) {
+			this.ctx.refresh();
+			return void keyAction.showAlert?.();
+		}
 		const nextSettled = t.settledOverride !== "settled";
 		try {
 			await this.ctx.client.settleThread(t.id, nextSettled);
+			if (nextSettled) this.ctx.board.keepVisibleFor(t.id, this.ctx.undoGraceMs ?? UNDO_GRACE_MS);
 			streamDeck.logger.info(nextSettled ? "thread settled" : "thread reopened");
 			await keyAction.showOk?.();
 		} catch (e) {
@@ -867,12 +892,16 @@ export class TriageAction extends SlotAction {
 	}
 
 	private async toggleSnooze(key: KeyAction): Promise<void> {
-		const t = this.ctx.board.chosenActiveThread();
+		const t = this.target(key);
 		const keyAction = key as unknown as Partial<KeyAction>;
-		if (!t) return void keyAction.showAlert?.();
+		if (!t) {
+			this.ctx.refresh();
+			return void keyAction.showAlert?.();
+		}
 		const isSnoozed = !!t.snoozedUntil && Date.parse(t.snoozedUntil) > Date.now();
 		try {
 			await this.ctx.client.snoozeThread(t.id, isSnoozed ? 0 : 60);
+			if (!isSnoozed) this.ctx.board.keepVisibleFor(t.id, this.ctx.undoGraceMs ?? UNDO_GRACE_MS);
 			streamDeck.logger.info(isSnoozed ? "thread unsnoozed" : "thread snoozed 60m");
 			await keyAction.showOk?.();
 		} catch (e) {
@@ -914,6 +943,8 @@ export class ThreadSlotAction extends SlotAction {
 		}
 		try {
 			await this.ctx.client.openThread(target.threadId);
+			streamDeck.logger.info("thread slot opened thread");
+			await ev.action.showOk();
 		} catch (err) {
 			streamDeck.logger.warn(`thread slot open failed: ${err instanceof Error ? err.message : String(err)}`);
 			await ev.action.showAlert();
@@ -1144,7 +1175,10 @@ export class InfobarAction extends SingletonAction {
 		const tick = this.ctx.tick?.() ?? 0;
 		if (!board.online) return { online: false, tone: "idle", line: "", tick };
 		const curId = board.current()?.project.id;
-		const otherWaiting = board.needsYouQueue().filter((w) => w.thread.projectId !== curId && !guard.answered.has(w.request.id)).length;
+		const others = board.needsYouQueue().filter((w) => w.thread.projectId !== curId && !guard.answered.has(w.request.id));
+		const otherWaiting = others.length;
+		const otherTitle = others.length ? board.projects().find((p) => p.project.id === others[0].thread.projectId)?.project.title : undefined;
+		const otherSub = otherTitle ? `${otherTitle} needs you` : undefined;
 		const approval = board.approval();
 		if (approval && !guard.answered.has(approval.request.id)) {
 			return { online: true, tone: "alert", line: `Approve? ${KIND_LABEL[approval.request.kind] ?? approval.request.kind}`, sub: approval.thread.title, tick };
@@ -1154,13 +1188,13 @@ export class InfobarAction extends SingletonAction {
 			return { online: true, tone: "alert", line: "Question waiting", sub: q.thread.title, tick };
 		}
 		const active = board.activeThread();
-		if (!active) return { online: true, tone: "idle", line: board.current()?.project.title ?? "No open threads", otherWaiting, tick };
+		if (!active) return { online: true, tone: "idle", line: board.current()?.project.title ?? "No open threads", sub: otherSub, otherWaiting, tick };
 		const phase = board.phaseOf(active);
 		const todo = board.todo();
 		const tone = phase === "working" ? "working" : phase === "done" ? "done" : phase === "approval" || phase === "input" ? "alert" : "idle";
 		if (todo && todo.total) return { online: true, tone, line: todo.current ?? (todo.done >= todo.total ? "All steps done" : active.title), done: todo.done, total: todo.total, otherWaiting, tick };
 		const word = { working: "Working", done: "Done", error: "Error", stopped: "Stopped", idle: "Idle", approval: "Needs approval", input: "Has a question" }[phase];
-		return { online: true, tone, line: active.title, sub: `${word} · ${board.current()?.project.title ?? ""}`, otherWaiting, tick };
+		return { online: true, tone, line: active.title, sub: otherSub ?? `${word} · ${board.current()?.project.title ?? ""}`, otherWaiting, tick };
 	}
 }
 
