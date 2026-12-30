@@ -1,3 +1,5 @@
+<img src="assets/icon.svg" width="64" height="64" alt="">
+
 # T3 Deck
 
 Hardware control surface for [T3 Code](https://github.com/pingdotgg/t3code) on **Elgato Stream Deck** (Neo, MK.2, XL, and Stream Deck+ on **Windows** and **macOS**).

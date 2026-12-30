@@ -154,5 +154,4 @@ foreach ($k in 'project','projectcurrent','projectprev','progress','needsyou','a
 }
 MakeFocus
 Make 'category' 28 'logo' $null '#FFFFFF'; Make 'category@2x' 56 'logo' $null '#FFFFFF'
-Make 'plugin' 288 'logo' '#1A1E24' '#C8102E'; Make 'plugin@2x' 576 'logo' '#1A1E24' '#C8102E'
 'icons written'

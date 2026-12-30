@@ -1,3 +1,5 @@
+<img src="https://raw.githubusercontent.com/ExtraPotions/t3-deck/main/assets/icon.svg" width="64" height="64" alt="">
+
 # T3 Deck Wiki
 
 **T3 Deck** is an Elgato Stream Deck plugin for [T3 Code](https://github.com/pingdotgg/t3code) on **Windows** and **macOS**. It turns your Stream Deck Neo, MK.2, XL, or Stream Deck+ into a tactile control surface for agent approvals, questions, projects, modes, thread triage, and multi-account provider quotas.
