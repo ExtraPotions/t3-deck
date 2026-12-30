@@ -4,3 +4,5 @@ node_modules/
 *.sdPlugin/.testhook
 HANDOFF.md
 assets/screensaver/receipt.md
+docs/real-check/local.md
+docs/real-check/evidence/

@@ -24,7 +24,7 @@ Requires **Windows 10/11** or **macOS 13+**, **Stream Deck 7.6+**, and a local *
 - **Mode toggles, triage & force-stop:** Flip **Plan / Default Mode**, cycle **Approval Mode** (`Ask` → `Edits` → `Auto` → `Full`), **Settle / Snooze** threads (tap to settle, hold to snooze 1 h), and hold **Stop Turn** (~1 s) to escalate to `forceStopThread`.
 - **Multi-key layouts & Stream Deck+ dials:** **Previous / Current / Next Project** (with optional pinned projects via Property Inspector), **Thread Slot** live thread walls for MK.2 / XL decks, **Needs You** cross-project queue, and **T3 Dial** (`200×100` touch strip) for Stream Deck+.
 - **All-agent & multi-account Usage keys:**
-  - Built-in logos for **Claude**, **Codex**, **Cursor / Grok Build**, **Antigravity**, **OpenCode**, **GitHub Copilot**, **Kiro**, **Grok**, **Muse**, **Pi**, and **fx**, plus safe `iconUrl` rendering and hub `usageLimitSources`.
+  - Built-in logos for **Claude**, **Codex**, **Cursor / Grok Build**, **Antigravity**, **OpenCode**, **GitHub Copilot**, **Kiro**, **Grok**, **Muse**, **Pi**, and **fx**, plus embedded (`data:image/`) `iconUrl` pictures and hub `usageLimitSources`.
   - Tracks multiple accounts (`PRO`, `PLUS`, `1`) and model buckets (`GEM`, `3P`, `Fable`) independently; **short tap** cycles buckets & unclaimed sibling accounts (persisted with cycle-position dots), and **long-press (~600 ms)** probes live quota (`server.refreshProviders`) with amber staleness cues.
 - **Revamped Neo Info Bar & live animations:** 232×50 display strip showing active step progress, waiting-project count, approval alerts, and a framed clock card. Subtle demand-driven animations run only while an agent is working, waiting on you, or refreshing quota.
 
@@ -67,6 +67,22 @@ An animated **480×320** standby screensaver (`80` frames, `8 s` loop) matching 
 ![T3 Deck Neo Standby Screensaver](assets/screensaver/t3-deck-neo.gif)
 
 Install in Stream Deck via **Preferences → Devices → Stream Deck Neo → Set Screensaver → Image from file**, select `t3-deck-neo.gif`, and choose **Set Animation**.
+
+## Your Data
+
+T3 Deck talks only to T3 Code and the Stream Deck app on your own computer. It sends no statistics, error reports or update checks, and key pictures never load anything from the internet. A custom server address must use `https`; plain `http` is accepted only for this computer.
+
+What it keeps:
+
+- **A T3 Code session token** in Stream Deck's settings for the plugin (on Windows, in the registry under your user). It can read and operate your threads and expires after 30 days, when T3 Deck asks T3 Code for a new one.
+- **Your key choices** (last project, provider and usage bucket per key, optional server address) in `%APPDATA%\T3Deck\preferences.json`, or `~/AppData/Roaming/T3Deck/preferences.json` on a Mac.
+- **Logs** in the plugin's `logs` folder. They record what happened and the kind of any error, never the token or thread text.
+
+To remove everything:
+
+1. Revoke the token, which makes any copy left in Stream Deck's settings useless: run `t3 auth session list`, then `t3 auth session revoke <id>` for the session labelled `Stream Deck (T3 Deck)`. The `t3` command is in `~/.t3/bin`.
+2. Uninstall T3 Deck in the Stream Deck app. If its folder `com.expdare.t3deck.sdPlugin` is still in Stream Deck's `Plugins` folder, delete it; the logs are inside.
+3. Delete the `T3Deck` folder that holds `preferences.json`.
 
 ## Development
 

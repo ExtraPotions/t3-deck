@@ -38,4 +38,4 @@ Built-in vector logos are included for:
 - **GitHub Copilot** (`acpRegistry`)
 - **Kiro** (`kiro`), **Grok** (`grok`), **Muse** (`muse`), **Pi** (`pi`), **fx** (`fx`)
 
-Any other provider exposing a safe `https://` or `data:image/` `iconUrl` renders its icon automatically. Accounts reported via T3 Code's `usageLimitSources` (`usageLimitSourcesUpdated`) are merged into the provider list as selectable hub Usage entries.
+Any other provider exposing an embedded `data:image/` `iconUrl` renders its icon automatically; remote icon addresses are never loaded, and those keys show the provider's initials. Accounts reported via T3 Code's `usageLimitSources` (`usageLimitSourcesUpdated`) are merged into the provider list as selectable hub Usage entries.

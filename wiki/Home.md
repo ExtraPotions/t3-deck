@@ -11,6 +11,7 @@
 - **[Usage & Multi-Account Quotas](Usage-and-Multi-Account-Quotas)** — Tracking Claude, multi-account Codex, Cursor / Grok Build, Antigravity (`GEM` / `3P`), hub sources, and all supported agents.
 - **[Hardware Layouts & Visuals](Hardware-Layouts-and-Visuals)** — Recommended layouts for Stream Deck Neo, MK.2, XL, and Stream Deck+, plus Info Bar, animations, and standby screensaver.
 - **[Troubleshooting & Development](Troubleshooting-and-Development)** — Fixing offline keys, reloading during development, running checks, and building releases.
+- **[Your Data](Your-Data)** — What T3 Deck talks to, what it keeps, and how to remove it all.
 
 ## How It Connects
 

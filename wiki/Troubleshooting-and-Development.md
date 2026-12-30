@@ -4,8 +4,8 @@
 
 ### Keys show "T3 offline"
 - Confirm **T3 Code** is running locally and `~/.t3/userdata/server-runtime.json` exists.
-- Check the latest plugin log at `com.expdare.t3deck.sdPlugin/logs/com.expdare.t3deck.0.log` (the plugin logs at `info` level and never logs tokens).
-- If T3 Code runs on a non-standard host/port, set `T3DECK_URL` or `serverUrl` in `%APPDATA%\T3Deck\preferences.json`.
+- Check the latest plugin log at `com.expdare.t3deck.sdPlugin/logs/com.expdare.t3deck.0.log` (the plugin logs at `info` level and never logs tokens or thread text).
+- If T3 Code runs on a non-standard port, set `T3DECK_URL` or `serverUrl` in `%APPDATA%\T3Deck\preferences.json`. Another computer's address must use `https`; T3 Deck ignores a plain `http` address that isn't this computer and logs a warning.
 
 ### New actions don't appear in Stream Deck's picker
 - Code changes reload via `npm run reload`, but any change to `manifest.json` (new actions, layouts, icons, or version bump) requires a **full Stream Deck app restart**.
