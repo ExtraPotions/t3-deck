@@ -78,12 +78,29 @@ const ORCHESTRATION_PROTOCOL = "2";
 const T3_CLI = process.env.T3_CLI || path.join(os.homedir(), ".t3", "bin", process.platform === "win32" ? "t3.cmd" : "t3");
 const DEFAULT_SERVER_URL = "http://127.0.0.1:3773";
 
-/** Resolves T3 Code's local HTTP origin: explicit override, saved preference, live server-runtime.json port, or 3773. */
-export function discoverServerUrl(options?: { envUrl?: string; preferredUrl?: string; runtimeFile?: string }): string {
-	const envUrl = (options?.envUrl ?? process.env.T3DECK_URL)?.trim();
-	if (envUrl) return envUrl;
-	const preferred = options?.preferredUrl?.trim();
-	if (preferred) return preferred;
+/** https anywhere, plain http only to this computer: the token and thread data must never cross a network unencrypted. */
+export function isSafeServerUrl(value: string): boolean {
+	try {
+		const url = new URL(value);
+		if (url.protocol === "https:") return true;
+		return url.protocol === "http:" && (url.hostname === "localhost" || url.hostname === "[::1]" || /^127(?:\.\d{1,3}){3}$/.test(url.hostname));
+	} catch {
+		return false;
+	}
+}
+
+/** Resolves T3 Code's HTTP origin: explicit override, saved preference (each only if safe), live server-runtime.json port, or 3773. */
+export function discoverServerUrl(options?: { envUrl?: string; preferredUrl?: string; runtimeFile?: string; warn?: (message: string) => void }): string {
+	const overrides: [string, string | undefined][] = [
+		["T3DECK_URL", options?.envUrl ?? process.env.T3DECK_URL],
+		["serverUrl", options?.preferredUrl],
+	];
+	for (const [source, value] of overrides) {
+		const url = value?.trim();
+		if (!url) continue;
+		if (isSafeServerUrl(url)) return url;
+		options?.warn?.(`${source} ignored: use https, or plain http only to this computer`);
+	}
 	const runtimeFile = options?.runtimeFile ?? path.join(process.env.T3CODE_HOME || path.join(os.homedir(), ".t3"), "userdata", "server-runtime.json");
 	try {
 		const raw = JSON.parse(fs.readFileSync(runtimeFile, "utf8")) as { port?: unknown };
@@ -391,7 +408,7 @@ export class T3Client extends EventEmitter {
 
 	/** Asks the local T3 CLI for a bearer session limited to reading and operating threads. */
 	private issueToken(): Promise<string> {
-		const cliArgs = ["auth", "session", "issue", "--scope", "orchestration:read", "--scope", "orchestration:operate", "--ttl", "90d", "--label", "Stream Deck (T3 Deck)", "--token-only"];
+		const cliArgs = ["auth", "session", "issue", "--scope", "orchestration:read", "--scope", "orchestration:operate", "--ttl", "30d", "--label", "Stream Deck (T3 Deck)", "--token-only"];
 		const cmd = process.platform === "win32" ? "cmd.exe" : T3_CLI;
 		const args = process.platform === "win32" ? ["/d", "/c", T3_CLI, ...cliArgs] : cliArgs;
 		return new Promise((resolve, reject) => {
@@ -433,7 +450,8 @@ export class T3Client extends EventEmitter {
 			try {
 				this.handle(JSON.parse(event.data));
 			} catch (e) {
-				this.log(`bad message from T3: ${e instanceof Error ? e.message : e}`);
+				// Kind only: the error text can quote the message, and with it thread content.
+				this.log(`bad message from T3 (${e instanceof Error ? e.name : typeof e})`);
 			}
 		};
 		ws.onclose = () => {
@@ -471,7 +489,7 @@ export class T3Client extends EventEmitter {
 				return;
 			}
 			case "Defect":
-				this.log(`T3 defect: ${JSON.stringify(msg).slice(0, 300)}`);
+				this.log(`T3 defect (${JSON.stringify(msg).length} chars)`);
 				return;
 		}
 	}
@@ -641,8 +659,11 @@ export class T3Client extends EventEmitter {
 	}
 }
 
+const CAUSE_TAGS = new Set(["Success", "Failure", "Fail", "Die", "Interrupt", "Sequential", "Parallel", "Empty"]);
+
+/** Names only the kind of failure: T3 Code's message text can quote thread content, and callers log it. */
 function describeFailure(exit: any): string {
-	const text = JSON.stringify(exit?.cause ?? exit ?? {});
-	const m = text.match(/"message":"([^"]{1,200})"/);
-	return m ? m[1] : text.slice(0, 200);
+	const tags = JSON.stringify(exit ?? {}).match(/"_tag":"[A-Za-z0-9]+"/g) ?? [];
+	const kind = tags.map((t) => t.slice(8, -1)).find((t) => !CAUSE_TAGS.has(t));
+	return `T3 Code refused the request (${kind ?? "no reason given"})`;
 }

@@ -44,7 +44,7 @@ function waitFor(what, test, ms = 15_000) {
 
 async function main() {
 	const session = issueSession();
-	// If our token were rejected, the client would mint a 90-day plugin token. A missing CLI path stops that.
+	// If our token were rejected, the client would mint a 30-day plugin token. A missing CLI path stops that.
 	process.env.T3_CLI = path.join(os.tmpdir(), "t3deck-live-check-no-cli");
 	const { T3Client, discoverServerUrl } = loadSource("t3client");
 	const tokens = { load: async () => session.token, save: async () => Promise.reject(new Error("the live check saves no tokens")) };

@@ -1093,7 +1093,10 @@ test("render.ts supports all new provider logos, safe iconUrl, modeKey, triageKe
 		const xml = decode(uri);
 		assert.match(xml, /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg"[^>]*>.*<\/svg>$/);
 	}
-	assert.match(decode(svgs[7]), /<image href="https:\/\/example\.com\/icon\.png"/);
+	assert.doesNotMatch(decode(svgs[7]), /<image /);
+	assert.match(decode(svgs[7]), />CU<\/text>/);
+	const embedded = render.usageKey({ name: "Custom", driver: "customAgent", iconUrl: "data:image/png;base64,iVBORw0KGgo=", remaining: 80 });
+	assert.match(decode(embedded), /<image href="data:image\/png;base64,iVBORw0KGgo="/);
 	assert.match(decode(svgs.at(-1)), /width="200" height="100"/);
 	const idleTriage = decode(render.triageKey(undefined, "Sample"));
 	assert.match(idleTriage, />Settle<\/text>/);

@@ -306,7 +306,8 @@ function miniDotsRow(index: number, count: number, y: number): string {
 /** Provider mark centred at (cx, cy). When a badge is given (PRO, PLUS, GEM, 3P, API), sets logo and readable word tag side by side. */
 function logoMark(driver: string, cx: number, cy: number, size: number, badge?: string, iconUrl?: string): string {
 	const drawIcon = (icx: number, icy: number, isize: number): string => {
-		const safeUrl = iconUrl && /^(?:https:\/\/|data:image\/)/i.test(iconUrl) ? iconUrl : undefined;
+		// Embedded pictures only: a remote address would be fetched on every redraw and tell that server about this PC.
+		const safeUrl = iconUrl && /^data:image\//i.test(iconUrl) ? iconUrl : undefined;
 		const key = ({
 			claudeAgent: "claude",
 			cursor: "cursor",

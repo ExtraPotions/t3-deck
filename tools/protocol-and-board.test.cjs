@@ -150,6 +150,17 @@ test("WebSocket lifecycle handles stale sockets, duplicate Exit, Pong heartbeat 
 	assert.equal(c.state, "online");
 	assert.equal(c.reissued, false);
 
+	// Server text can quote thread content: refusals and log lines name only its kind.
+	const refused = c.call("orchestration.dispatchCommand", {});
+	const callId = ws1.sent.at(-1).id;
+	ws1.onmessage({ data: JSON.stringify({ _tag: "Exit", requestId: callId, exit: { _tag: "Failure", cause: { _tag: "Fail", error: { _tag: "OrchestrationDispatchCommandError", message: "Private title" } } } }) });
+	await assert.rejects(refused, (e) => e.message === "T3 Code refused the request (OrchestrationDispatchCommandError)");
+	ws1.onmessage({ data: "Private title" });
+	const defect = JSON.stringify({ _tag: "Defect", defect: "Private title" });
+	ws1.onmessage({ data: defect });
+	assert.deepEqual(logs.slice(-2), ["bad message from T3 (SyntaxError)", `T3 defect (${defect.length} chars)`]);
+	assert.ok(logs.every((m) => !m.includes("Private title")));
+
 	// Pong refreshes activity timestamp; ping within 60s stays online.
 	fakeNow += 30_000;
 	ws1.onmessage({ data: JSON.stringify({ _tag: "Pong" }) });
@@ -266,6 +277,14 @@ test("discoverServerUrl follows env -> pref -> server-runtime.json -> default an
 		assert.equal(discoverServerUrl({ envUrl: "http://127.0.0.1:9999", preferredUrl: "http://127.0.0.1:8888", runtimeFile }), "http://127.0.0.1:9999");
 		assert.equal(discoverServerUrl({ envUrl: "", preferredUrl: "http://127.0.0.1:8888", runtimeFile }), "http://127.0.0.1:8888");
 		assert.equal(discoverServerUrl({ envUrl: "", preferredUrl: "", runtimeFile }), "http://127.0.0.1:4123");
+		const warnings = [];
+		const warn = (m) => warnings.push(m);
+		assert.equal(discoverServerUrl({ envUrl: "http://192.0.2.10:3773", preferredUrl: "http://t3.example.com", runtimeFile, warn }), "http://127.0.0.1:4123");
+		assert.deepEqual(warnings, ["T3DECK_URL ignored: use https, or plain http only to this computer", "serverUrl ignored: use https, or plain http only to this computer"]);
+		assert.equal(discoverServerUrl({ envUrl: "https://t3.example.com", runtimeFile }), "https://t3.example.com");
+		assert.equal(discoverServerUrl({ envUrl: "", preferredUrl: "http://localhost:3773", runtimeFile }), "http://localhost:3773");
+		assert.equal(discoverServerUrl({ envUrl: "", preferredUrl: "http://[::1]:3773", runtimeFile }), "http://[::1]:3773");
+		assert.equal(discoverServerUrl({ envUrl: "http://localhost.example.com", preferredUrl: "not a url", runtimeFile }), "http://127.0.0.1:4123");
 		fs.writeFileSync(runtimeFile, JSON.stringify({ port: "bad" }));
 		assert.equal(discoverServerUrl({ envUrl: "", preferredUrl: "", runtimeFile }), "http://127.0.0.1:3773");
 		assert.equal(discoverServerUrl({ envUrl: "", preferredUrl: "", runtimeFile: path.join(dir, "missing.json") }), "http://127.0.0.1:3773");

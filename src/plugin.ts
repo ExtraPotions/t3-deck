@@ -38,7 +38,7 @@ try {
 	streamDeck.logger.warn("Could not load preferences; existing file preserved");
 }
 
-const baseUrl = discoverServerUrl({ preferredUrl: preferences.serverUrl });
+const baseUrl = discoverServerUrl({ preferredUrl: preferences.serverUrl, warn: (msg) => streamDeck.logger.warn(msg) });
 
 const client = new T3Client(
 	baseUrl,
