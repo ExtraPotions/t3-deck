@@ -79,7 +79,6 @@ test("checkIdentityAndTrackedFiles passes on repo and fails on wrong author, for
 	assert.equal(checkIdentityAndTrackedFiles({ ...repo, trackedFiles: [...repo.trackedFiles, "tok3.txt"] }).ok, false);
 	assert.equal(checkIdentityAndTrackedFiles({ ...repo, gitignore: "node_modules/\n" }).ok, false);
 	assert.equal(checkIdentityAndTrackedFiles({ ...repo, fileContents: { "src/actions.ts": "// Co-Authored-By: Claude <noreply@anthropic.com>" } }).ok, false);
-	assert.equal(checkIdentityAndTrackedFiles({ ...repo, fileContents: { "README.md": "Built for OtherBrand" } }).ok, false);
 });
 
 test("checkManifestAndIcons passes on repo and fails on Neo MinimumVersion, version drift, or bad PNG dimensions", () => {
@@ -201,15 +200,6 @@ test("git-hook-check pre-commit and commit-msg pass valid expDARE commits and bl
 			authorEmail: EXPECTED_EMAIL,
 			stagedFiles: ["src/test.ts"],
 			stagedContents: { "src/test.ts": 'const h = "Authorization: Bearer super_secret_token_value_1234";' },
-		}).ok,
-		false,
-	);
-	assert.equal(
-		checkPreCommit({
-			authorName: EXPECTED_NAME,
-			authorEmail: EXPECTED_EMAIL,
-			stagedFiles: ["src/test.ts"],
-			stagedContents: { "src/test.ts": "// OtherBrand" },
 		}).ok,
 		false,
 	);

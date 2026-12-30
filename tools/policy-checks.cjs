@@ -11,7 +11,6 @@ const ATTRIBUTION_RES = [
 	/^\s*Co-Authored-By\s*:/im,
 	/Generated (?:with|by) (?:Claude|AI|ChatGPT|Codex|Cursor|Antigravity|Gemini|Copilot)/i,
 	/noreply@(?:anthropic|openai)\.com/i,
-	/\bOtherBrand\b/i,
 ];
 const TOKEN_IDENT_RE = /\b(t3Token|token|authorization|bearer|wsTicket)\b/i;
 const LOG_CALL_RE = /\b(?:streamDeck\.logger\.(?:trace|debug|info|warn|error)|this\.log|console\.(?:log|info|warn|error|debug|trace))\s*\(/g;

@@ -9,14 +9,12 @@ const CONTENT_SKIP = new Set(["tools/policy-checks.cjs", "tools/policy-checks.te
 const SECRET_CONTENT_RES = [
 	{ label: "private key", re: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/ },
 	{ label: "Bearer token", re: /Authorization\s*:\s*Bearer\s+[A-Za-z0-9._-]{16,}/i },
-	{ label: "OtherBrand brand reference", re: /\bOtherBrand\b/i },
 	{ label: "Co-Authored-By line", re: /^\s*Co-Authored-By\s*:/im },
 ];
 const COMMIT_MSG_FORBIDDEN_RES = [
 	{ label: "Co-Authored-By trailer", re: /^\s*Co-Authored-By\s*:/im },
 	{ label: "AI/bot generation credit", re: /Generated (?:with|by) (?:Claude|AI|ChatGPT|Codex|Cursor|Antigravity|Gemini|Copilot)/i },
 	{ label: "AI noreply email", re: /noreply@(?:anthropic|openai)\.com/i },
-	{ label: "OtherBrand brand reference", re: /\bOtherBrand\b/i },
 ];
 
 function checkPreCommit({ authorName, authorEmail, committerName, committerEmail, stagedFiles, stagedContents }) {
