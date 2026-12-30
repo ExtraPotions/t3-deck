@@ -821,7 +821,7 @@ test("InteractionMode, RuntimeMode, Triage, ThreadSlot, DeckDial, ForceStop, Mul
 			"@elgato/streamdeck": { __esModule: true, default: sdk, action: () => (type) => type, SingletonAction: class {} },
 			"./render": {
 				modeKey: (kind, val, sub) => ({ kind, val, sub }),
-				triageKey: (t) => t,
+				triageKey: (t, project) => t ?? { idle: true, project },
 				threadKey: (t) => t,
 				projectKey: (p) => p,
 				askKey: (o, n) => ({ o, n }),
@@ -992,6 +992,13 @@ test("InteractionMode, RuntimeMode, Triage, ThreadSlot, DeckDial, ForceStop, Mul
 	assert.equal(board.current().project.id, "p2");
 	assert.equal(calls.length, callsBefore);
 	assert.equal(kIm.alertCount() + kRm.alertCount() + kTr.alertCount(), alertsBefore + 4);
+	// The grey keys name the chosen project (Alpha), not the fallback the deck shows.
+	im.render();
+	rm.render();
+	tr.render();
+	assert.deepEqual(kIm.images.at(-1), { kind: "interaction", val: undefined, sub: "Alpha" });
+	assert.deepEqual(kRm.images.at(-1), { kind: "runtime", val: undefined, sub: "Alpha" });
+	assert.deepEqual(kTr.images.at(-1), { idle: true, project: "Alpha" });
 	client.threads.get("t1").settledOverride = null;
 
 	// ThreadSlot renders top threads in urgency order and opens exact thread.
@@ -1088,4 +1095,10 @@ test("render.ts supports all new provider logos, safe iconUrl, modeKey, triageKe
 	}
 	assert.match(decode(svgs[7]), /<image href="https:\/\/example\.com\/icon\.png"/);
 	assert.match(decode(svgs.at(-1)), /width="200" height="100"/);
+	const idleTriage = decode(render.triageKey(undefined, "Sample"));
+	assert.match(idleTriage, />Settle<\/text>/);
+	assert.match(idleTriage, />Sample<\/text>/);
+	assert.doesNotMatch(idleTriage, /Triage/);
+	assert.match(decode(render.modeKey("runtime", undefined, "Sample")), />Access<\/text>.*>Sample<\/text>/);
+	assert.doesNotMatch(decode(render.triageKey(undefined)), /<text[^>]*y="123"/);
 });

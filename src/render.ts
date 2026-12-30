@@ -209,10 +209,7 @@ export function stopKey(working: boolean): string {
 
 /** Toggles for the active thread's interaction mode (Plan / Default) or runtime permission mode. */
 export function modeKey(kind: "interaction" | "runtime", value: string | undefined, subtitle?: string): string {
-	if (!value) {
-		const icon = kind === "interaction" ? "plan" : "shield";
-		return svg(frame(C.bg) + ring() + glyph(icon, 72, 54, 48, C.dim) + label(72, 110, kind === "interaction" ? "Mode" : "Access", 16, C.muted, 700));
-	}
+	if (!value) return idleThreadKey(kind === "interaction" ? "plan" : "shield", kind === "interaction" ? "Mode" : "Access", subtitle);
 	if (kind === "interaction") {
 		const isPlan = value === "plan";
 		const color = isPlan ? "#8B5CF6" : C.muted;
@@ -242,9 +239,14 @@ export function modeKey(kind: "interaction" | "runtime", value: string | undefin
 	);
 }
 
+/** A thread key with no thread to act on: grey mark and word, with the chosen project it waits on as the caption. */
+function idleThreadKey(icon: string, word: string, project?: string): string {
+	return svg(frame(C.bg) + ring() + glyph(icon, 72, 46, 48, C.dim) + label(72, 99, word, 20, C.muted, 800) + (project ? label(72, 123, ellipsis(project, 15), 13.5, C.muted, 600) : ""));
+}
+
 /** Thread triage key: short tap settles/reopens, long press snoozes/wakes. */
-export function triageKey(t: { settled: boolean; snoozed: boolean; title?: string } | undefined): string {
-	if (!t) return svg(frame(C.bg) + ring() + glyph("triage", 72, 54, 48, C.dim) + label(72, 110, "Triage", 16, C.muted, 700));
+export function triageKey(t: { settled: boolean; snoozed: boolean; title?: string } | undefined, project?: string): string {
+	if (!t) return idleThreadKey("triage", "Settle", project);
 	const color = t.snoozed ? C.amber : t.settled ? C.green : C.muted;
 	const word = t.snoozed ? "Snoozed" : t.settled ? "Settled" : "Settle";
 	return svg(

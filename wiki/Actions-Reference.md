@@ -39,7 +39,7 @@ Decision and question keys enforce four guards so accidental or stale presses ne
 | **Approval Mode** | Tap | Cycles the active thread's runtime permission mode (`thread.runtime-mode.set`): **Ask** (`approval-required`) → **Edits** (`auto-accept-edits`) → **Auto** (`auto`) → **Full** (`full-access`). |
 | **Settle / Snooze** | Tap / Hold | **Short tap:** Settles or reopens the active thread (`thread.settle` / `thread.unsettle`). **Hold (~600 ms):** Snoozes the thread for 1 hour or wakes a snoozed thread (`thread.snooze` / `thread.unsnooze`). |
 
-After a settle or snooze, the thread stays on **Settle / Snooze** for 10 seconds, so a second press undoes it. These keys, and **Stop Turn**, act only on a thread in the selected project. While that project is hidden (for example once its last open thread is settled) and the deck shows another project in its place, they stay blank and a press shows an alert.
+After a settle or snooze, the thread stays on **Settle / Snooze** for 10 seconds, so a second press undoes it. These keys, and **Stop Turn**, act only on a thread in the selected project. While that project is hidden (for example once its last open thread is settled) and the deck shows another project in its place, they turn grey and a press shows an alert. The grey Plan / Default Mode, Approval Mode and Settle / Snooze keys show the selected project's name, so you can see which project they wait on.
 
 ## Quotas, Displays & Dials
 

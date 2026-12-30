@@ -183,6 +183,11 @@ export class Board {
 		return this.activeThread();
 	}
 
+	/** Title of the chosen project, also while it is hidden, so grey thread keys can name the project they wait on. */
+	chosenProjectTitle(): string | undefined {
+		return this.currentProjectId ? this.client.projects.get(this.currentProjectId)?.title : undefined;
+	}
+
 	phaseOf(t: ThreadShell): Phase {
 		const own = waitingKind(t.pendingRuntimeRequest);
 		if (own) return own;

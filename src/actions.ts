@@ -753,7 +753,7 @@ export class StopAction extends SlotAction {
 export class InteractionModeAction extends SlotAction {
 	protected draw(): string {
 		const t = this.ctx.board.chosenActiveThread();
-		if (!t) return modeKey("interaction", undefined);
+		if (!t) return modeKey("interaction", undefined, this.ctx.board.chosenProjectTitle());
 		return modeKey("interaction", t.interactionMode ?? "default", t.title);
 	}
 
@@ -781,7 +781,7 @@ const RUNTIME_MODES: RuntimeMode[] = ["approval-required", "auto-accept-edits", 
 export class RuntimeModeAction extends SlotAction {
 	protected draw(): string {
 		const t = this.ctx.board.chosenActiveThread();
-		if (!t) return modeKey("runtime", undefined);
+		if (!t) return modeKey("runtime", undefined, this.ctx.board.chosenProjectTitle());
 		return modeKey("runtime", t.runtimeMode ?? "approval-required", t.title);
 	}
 
@@ -828,7 +828,7 @@ export class TriageAction extends SlotAction {
 		const t = this.ctx.board.chosenActiveThread();
 		if (!t) {
 			this.shown.delete(a.id);
-			return triageKey(undefined);
+			return triageKey(undefined, this.ctx.board.chosenProjectTitle());
 		}
 		this.shown.set(a.id, t.id);
 		const snoozed = !!t.snoozedUntil && Date.parse(t.snoozedUntil) > Date.now();
